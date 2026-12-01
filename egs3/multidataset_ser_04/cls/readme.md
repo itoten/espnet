@@ -165,35 +165,15 @@ evaluation corpora are never used to choose anything.
 ## Data augmentation
 
 Chosen with `MULTIDATASET_SER_04_AUGMENT` (`conf/augment/<name>.yaml`; none
-by default), in training only. Noise, reverberation and speed perturbation
-run in ESPnet2's `CommonPreprocessor`; SpecAugment is ESPnet2's `SpecAug`.
+by default), in training only. Speed perturbation runs in ESPnet2's
+`CommonPreprocessor`; SpecAugment is ESPnet2's `SpecAug`.
 
 | Name | What |
 |---|---|
-| `noise` | additive noise at 0 to 15 dB SNR on half of the utterances, from `${data_dir}/augment/noise.scp` |
-| `rir` | reverberation on half of the utterances, from `${data_dir}/augment/rir.scp` |
 | `speed` | speed perturbation (0.9 or 1.1) on two thirds of the utterances |
 | `specaug_logmel` | SpecAugment on the log-mel features, with the settings most ESPnet2 Conformer recipes use (time warping, two frequency masks of up to 30 bins, two time masks of up to 40 frames) |
 | `specaug_hubert` | HuBERT's own masking, with the values of fairseq's HuBERT fine-tuning example (`base_10h`) |
 | `specaug_builtin` | the time masking built into HuBERT and WavLM, at their defaults (`mask_time_prob: 0.075`, `mask_time_length: 10`); a frozen encoder runs in evaluation mode, where it does nothing |
-| `noise_rir` | `noise` and `rir` |
-| `specaug_builtin_noise_rir` | `specaug_builtin`, `noise` and `rir` |
-| `all_logmel`, `all_hubert` | noise, reverberation and the masking of the model |
-
-The lists are made once, after `create_dataset`:
-
-```bash
-# Noise: FSD50K (https://zenodo.org/records/4060432), about 31 GB, then the
-# CC0 and CC BY clips without voice, crowds, breathing or music, as 16 kHz WAV
-# under ${MULTIDATASET_SER_04_OUTPUT}/augment/ (with noise_attribution.tsv,
-# the credits CC BY asks for).
-local/download_fsd50k.sh <fsd50k_dir>
-python local/make_noise_list.py <fsd50k_dir> ${MULTIDATASET_SER_04_OUTPUT}/augment
-# Reverberation: the measured RIRs of BUT ReverbDB (CC BY 4.0), unpacked from
-# BUT_ReverbDB_rel_19_06_RIR-Only.tgz
-# (https://speech.fit.vut.cz/software/but-speech-fit-reverb-database).
-local/make_rir_list.sh <reverbdb_dir> ${MULTIDATASET_SER_04_OUTPUT}
-```
 
 ## Up-sampling small corpora
 
