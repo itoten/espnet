@@ -174,6 +174,8 @@ by default), in training only. Speed perturbation runs in ESPnet2's
 | `specaug_logmel` | SpecAugment on the log-mel features, with the settings most ESPnet2 Conformer recipes use (time warping, two frequency masks of up to 30 bins, two time masks of up to 40 frames) |
 | `specaug_hubert` | HuBERT's own masking, with the values of fairseq's HuBERT fine-tuning example (`base_10h`) |
 | `specaug_builtin` | the time masking built into HuBERT and WavLM, at their defaults (`mask_time_prob: 0.075`, `mask_time_length: 10`); a frozen encoder runs in evaluation mode, where it does nothing |
+| `specaug_whisper` | SpecAugment on the Whisper frontends' log-mel features (30-second window), with the settings of ESPnet2's Whisper recipes (time warping, two frequency masks of up to 40 bins, five time masks of up to 12 % of the window) |
+| `specaug_emotion2vec` | the fine-tuned emotion2vec+ model's own time masking, at the values of `specaug_builtin` (`mask_time_prob: 0.075`, `mask_time_length: 10`); the frozen frontend refuses it |
 
 ## Up-sampling small corpora
 

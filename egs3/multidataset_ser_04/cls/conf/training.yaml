@@ -319,9 +319,13 @@ seed: ${oc.decode:${oc.env:MULTIDATASET_SER_04_SEED,0}}
 # (20,160,000 is 21 minutes at 16 kHz), one update each. With HuBERT Large
 # this peaks at about 94 GB of the 141 GB of an H200; use 11,520,000 (12
 # minutes, `max_steps` 44020) on a GPU with less memory. `num_workers`
-# processes per GPU read the audio files.
+# processes per GPU read the audio files. With more than one GPU (DDP), set
+# MULTIDATASET_SER_04_MP_CONTEXT=forkserver: workers started by `fork` inherit
+# the CUDA state and abort ("CUDA error: initialization error") when the
+# validation loader starts (see `espnet3/components/data/dataloader.py`).
 dataloader:
   train:
+    multiprocessing_context: ${oc.env:MULTIDATASET_SER_04_MP_CONTEXT,null}
     iter_factory:
       num_workers: 8
       batches:
@@ -330,6 +334,7 @@ dataloader:
         sort_in_batch: descending
         sort_batch: descending
   valid:
+    multiprocessing_context: ${oc.env:MULTIDATASET_SER_04_MP_CONTEXT,null}
     iter_factory:
       num_workers: 8
       batches:

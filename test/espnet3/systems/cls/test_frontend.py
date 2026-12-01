@@ -1,5 +1,6 @@
 """Tests for the cls system's frontends."""
 
+import numpy as np
 import pytest
 import torch
 from torch import nn
@@ -842,3 +843,202 @@ def test_whisper_lora_adapters_get_gradients():
     fc1 = frontend.encoder.layers[1].fc1
     # lora_B starts at zero, so only it gets a gradient on the first step.
     assert fc1.lora_B.grad is not None and fc1.lora_B.grad.abs().sum() > 0
+
+
+def _whisper_specaug():
+    from espnet2.asr.specaug.specaug import SpecAug
+
+    return SpecAug(
+        apply_time_warp=False,
+        apply_freq_mask=True,
+        freq_mask_width_range=[40, 41],
+        num_freq_mask=1,
+        apply_time_mask=False,
+    )
+
+
+@pytest.mark.parametrize("freeze", [False, True])
+def test_whisper_specaug_changes_the_input_in_training_only(freeze):
+    frontend = WhisperFrontend(
+        _tiny_whisper(),
+        WhisperFeatureExtractor(),
+        freeze_encoder=freeze,
+        specaug=_whisper_specaug(),
+    )
+    seen = []
+    frontend.encoder.register_forward_pre_hook(
+        lambda module, args: seen.append(args[0].clone())
+    )
+    speech, lengths = _speech([16000, 8000])
+
+    frontend.eval()
+    frontend(speech, lengths)
+    frontend.train()
+    frontend(speech, lengths)
+
+    clean, augmented = seen
+    assert clean.shape == augmented.shape == (2, 80, 3000)
+    # One frequency mask of 40 bins over each utterance's real frames (100
+    # and 50); the padding after them is left alone.
+    for i, frames in enumerate([100, 50]):
+        zeroed = (augmented[i, :, :frames] == 0).all(dim=-1)
+        assert int(zeroed.sum()) == 40
+        assert torch.equal(augmented[i, :, frames:], clean[i, :, frames:])
+
+
+def test_whisper_specaug_with_time_warp_keeps_the_30_second_window():
+    from espnet2.asr.specaug.specaug import SpecAug
+
+    specaug = SpecAug(
+        apply_time_warp=True,
+        time_warp_window=5,
+        apply_freq_mask=False,
+        apply_time_mask=True,
+        time_mask_width_ratio_range=[0.0, 0.12],
+        num_time_mask=5,
+    )
+    frontend = WhisperFrontend(
+        _tiny_whisper(), WhisperFeatureExtractor(), specaug=specaug
+    ).train()
+    frames, lengths = frontend(*_speech([32000, 8000], total=32000))
+    assert frames.shape[:2] == (2, 1500)
+    assert lengths.tolist() == [100, 25]
+
+
+def test_whisper_specaug_off_leaves_the_input_alone():
+    frontend = WhisperFrontend(_tiny_whisper(), WhisperFeatureExtractor()).train()
+    seen = []
+    frontend.encoder.register_forward_pre_hook(
+        lambda module, args: seen.append(args[0].clone())
+    )
+    speech, lengths = _speech([16000, 8000])
+    frontend(speech, lengths)
+    frontend.eval()
+    frontend(speech, lengths)
+    assert torch.equal(seen[0], seen[1])
+
+
+_E2V_MODEL_CONF = {
+    "embed_dim": 32,
+    "depth": 2,
+    "num_heads": 2,
+    "mlp_ratio": 2.0,
+    "encoder_dropout": 0.0,
+    "attention_dropout": 0.0,
+    "activation_dropout": 0.0,
+    "post_mlp_drop": 0.0,
+    "norm_eps": 1e-05,
+    "norm_affine": True,
+    "layer_norm_first": False,
+    "end_of_block_targets": False,
+    "dropout_input": 0.0,
+    "start_drop_path_rate": 0.0,
+    "end_drop_path_rate": 0.0,
+    "layerdrop": 0.0,
+    "modalities": {
+        "audio": {
+            "add_masks": False,
+            "alibi_max_pos": None,
+            "alibi_scale": 1.0,
+            "conv_pos_depth": 1,
+            "conv_pos_groups": 2,
+            "conv_pos_pre_ln": False,
+            "conv_pos_width": 5,
+            "decoder": None,
+            "ema_local_encoder": False,
+            "encoder_zero_mask": True,
+            "end_drop_path_rate": 0.0,
+            "extractor_mode": "layer_norm",
+            "feature_encoder_spec": "[(16, 10, 5)] + [(16, 3, 2)] * 4 + [(16,2,2)] + [(16,2,2)]",
+            "init_extra_token_zero": True,
+            "inverse_mask": False,
+            "keep_masked_pct": 0.0,
+            "learned_alibi": False,
+            "learned_alibi_scale": True,
+            "learned_alibi_scale_per_head": True,
+            "learned_alibi_scale_per_layer": False,
+            "local_grad_mult": 1.0,
+            "mask_channel_length": 64,
+            "mask_channel_prob": 0.0,
+            "mask_dropout": 0.0,
+            "mask_length": 5,
+            "mask_noise_std": 0.01,
+            "mask_prob": 0.55,
+            "mask_prob_adjust": 0.1,
+            "mask_prob_min": None,
+            "model_depth": 2,
+            "num_alibi_heads": 2,
+            "num_extra_tokens": 2,
+            "prenet_depth": 1,
+            "prenet_dropout": 0.0,
+            "prenet_layerdrop": 0.0,
+            "remove_masks": False,
+            "start_drop_path_rate": 0.0,
+            "type": "AUDIO",
+            "use_alibi_encoder": True,
+        }
+    },
+}
+
+
+@pytest.fixture
+def tiny_emotion2vec(monkeypatch):
+    """Make Emotion2vecFrontend build a tiny FunASR emotion2vec model."""
+    funasr = pytest.importorskip("funasr")
+    from funasr.models.emotion2vec.model import Emotion2vec
+
+    class FakeAutoModel:
+        def __init__(self, **kwargs):
+            torch.manual_seed(0)
+            self.model = Emotion2vec(model_conf=_E2V_MODEL_CONF)
+
+    monkeypatch.setattr(funasr, "AutoModel", FakeAutoModel)
+    from espnet3.systems.cls.src.frontend import Emotion2vecFrontend
+
+    return Emotion2vecFrontend
+
+
+def _e2v_masked_frames(frontend, speech, lengths):
+    """Return, per call, which frames reached the positional conv as zeros."""
+    audio = frontend.encoder.modality_encoders["AUDIO"]
+    zero_rows = []
+    audio.relative_positional_encoder.register_forward_pre_hook(
+        lambda module, args: zero_rows.append((args[0] == 0).all(dim=-1))
+    )
+    frontend(speech, lengths)
+    return zero_rows[-1]
+
+
+def test_emotion2vec_time_mask_in_training_only(tiny_emotion2vec):
+    frontend = tiny_emotion2vec(mask_time_prob=0.3, mask_time_length=4)
+    assert frontend.mask_time_prob == 0.3
+    assert frontend.mask_time_length == 4
+    speech, lengths = _speech([32000, 16000], total=32000)
+
+    np.random.seed(0)
+    frontend.train()
+    masked = _e2v_masked_frames(frontend, speech, lengths)
+    frontend.eval()
+    clean = _e2v_masked_frames(frontend, speech, lengths)
+
+    assert masked.any(dim=-1).all()
+    assert not clean.any()
+    # Masks stay within each utterance's real frames.
+    frames, frame_lengths = frontend(speech, lengths)
+    assert not masked[1, frame_lengths[1] :].any()
+
+
+def test_emotion2vec_without_time_mask_does_not_mask_in_training(tiny_emotion2vec):
+    frontend = tiny_emotion2vec().train()
+    speech, lengths = _speech([32000, 16000], total=32000)
+    assert not _e2v_masked_frames(frontend, speech, lengths).any()
+
+
+def test_emotion2vec_time_mask_refuses_a_frozen_encoder(tiny_emotion2vec):
+    with pytest.raises(ValueError, match="frozen|evaluation mode"):
+        tiny_emotion2vec(freeze_encoder=True, mask_time_prob=0.075)
+
+
+def test_emotion2vec_time_mask_rejects_a_bad_probability(tiny_emotion2vec):
+    with pytest.raises(ValueError, match="mask_time_prob"):
+        tiny_emotion2vec(mask_time_prob=1.5)

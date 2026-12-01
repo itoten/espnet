@@ -349,6 +349,14 @@ class WhisperFrontend(AbsFrontend):
             ``merge_weights`` off), so a checkpoint always holds the
             pre-trained weights and the adapters apart, in training and in
             evaluation mode alike.
+        specaug: Optional SpecAugment module (``espnet2.asr.specaug.specaug.
+            SpecAug``), applied in training only to the log-mel features
+            before the encoder, as ESPnet2's ``OpenAIWhisperEncoder`` applies
+            it: over the frames up to the longest real length of the batch
+            (time warping within each utterance's own frames), then written
+            back into the 30-second window, the padding after each utterance
+            left as the extractor made it. It also applies with a frozen
+            encoder: it changes the encoder's input, not the encoder.
 
     Examples:
         .. code-block:: yaml
@@ -372,12 +380,14 @@ class WhisperFrontend(AbsFrontend):
         freeze_encoder: bool = False,
         lora: Optional[dict] = None,
         compile_layers: bool = False,
+        specaug: Optional[nn.Module] = None,
     ) -> None:
         """Keep the encoder and drop the decoder."""
         super().__init__()
         self.encoder = whisper.get_encoder()
         self.feature_extractor = feature_extractor
         self.sampling_rate = sampling_rate
+        self.specaug = specaug
         if freeze_encoder and lora is not None:
             raise ValueError("Set freeze_encoder or lora, not both.")
         self.freeze_encoder = bool(freeze_encoder)
@@ -442,6 +452,29 @@ class WhisperFrontend(AbsFrontend):
         """Return the width of one output frame."""
         return int(self.encoder.config.d_model)
 
+    def _augment(self, features: torch.Tensor, mel_frames: torch.Tensor) -> torch.Tensor:
+        """Apply SpecAugment to the real frames, keeping the 30-second window.
+
+        ESPnet's SpecAug (its time warping) returns the batch cut to the
+        longest real length when the lengths differ, and ESPnet2's Whisper
+        encoder then encodes that shorter input. Transformers' Whisper takes
+        exactly 30 seconds, so the augmented frames are written back into the
+        window: each utterance's real frames are augmented, and the padding
+        frames after them keep the extractor's values.
+        """
+        lengths = torch.clamp(mel_frames, min=1, max=features.size(-1))
+        longest = int(lengths.max())
+        # SpecAug takes (B, T, F); the extractor gives (B, F, T).
+        real = features[:, :, :longest].transpose(1, 2)
+        # SpecAug's masks fill in place when no gradient is needed.
+        augmented, _ = self.specaug(real.clone(), lengths)
+        keep = (
+            torch.arange(longest, device=features.device)[None, :, None]
+            < lengths[:, None, None]
+        )
+        real = torch.where(keep, augmented, real)
+        return torch.cat([real.transpose(1, 2), features[:, :, longest:]], dim=-1)
+
     def forward(
         self, speech: torch.Tensor, speech_lengths: torch.Tensor
     ) -> Tuple[torch.Tensor, torch.Tensor]:
@@ -463,15 +496,17 @@ class WhisperFrontend(AbsFrontend):
             device=str(speech.device),
         )
         input_features = features["input_features"].to(speech.device)
+        # The extractor makes one mel frame per hop and the second convolution
+        # halves the frame count, rounding up.
+        samples = torch.clamp(speech_lengths, max=extractor.n_samples)
+        mel_frames = torch.div(samples, extractor.hop_length, rounding_mode="floor")
+        if self.specaug is not None and self.training:
+            input_features = self._augment(input_features, mel_frames)
         with torch.set_grad_enabled(
             torch.is_grad_enabled() and not self.freeze_encoder
         ):
             frames = self.encoder(input_features).last_hidden_state
 
-        # The extractor makes one mel frame per hop and the second convolution
-        # halves the frame count, rounding up.
-        samples = torch.clamp(speech_lengths, max=extractor.n_samples)
-        mel_frames = torch.div(samples, extractor.hop_length, rounding_mode="floor")
         frame_lengths = torch.div(mel_frames + 1, 2, rounding_mode="floor")
         return frames, torch.clamp(frame_lengths, min=1).to(torch.long)
 
@@ -551,9 +586,9 @@ class Emotion2vecFrontend(AbsFrontend):
 
     ESPnet has no implementation of emotion2vec, so the released model is
     loaded through FunASR (``pip install funasr``) and its encoder is run here
-    the way FunASR's ``extract_features`` runs it (no masking, the extra
-    tokens removed), except that the output of every block is kept for the
-    weighted sum. The released classification head (``proj``) and the
+    the way FunASR's ``extract_features`` runs it (no masking unless
+    ``mask_time_prob`` is set, the extra tokens removed), except that the
+    output of every block is kept for the weighted sum. The released classification head (``proj``) and the
     pre-training decoder are not used and are frozen.
 
     The blocks are post-LN (``layer_norm_first: false``): each block's output
@@ -582,6 +617,19 @@ class Emotion2vecFrontend(AbsFrontend):
             (a rounding difference of the order of bf16's own).
         compile_blocks: Whether to compile each of those blocks and the
             convolutional feature encoder with ``torch.compile`` (``dynamic=True``).
+        mask_time_prob: Probability for each frame to start a time mask, in
+            training only, through the model's own masking, the path fairseq's
+            fine-tuning of data2vec 2.0 takes: the masked frames of the
+            feature extractor's output are zeroed before its positional
+            convolution and context encoder, nothing is removed. The mask
+            comes from FunASR's ``compute_mask_indices`` and goes in as
+            ``precomputed_mask``, because FunASR's own call of it passes
+            arguments (``add_masks``, ``seed``) its copy does not take.
+            0 turns it off. Like ``mask_time_prob`` of
+            HuBERT and WavLM in Transformers, from which the name comes.
+            Not allowed with ``freeze_encoder``, where the encoder runs in
+            evaluation mode.
+        mask_time_length: Length of each time mask, in frames (20 ms).
 
     Examples:
         .. code-block:: yaml
@@ -600,9 +648,20 @@ class Emotion2vecFrontend(AbsFrontend):
         freeze_encoder: bool = False,
         sdpa: bool = False,
         compile_blocks: bool = False,
+        mask_time_prob: float = 0.0,
+        mask_time_length: int = 10,
     ) -> None:
         """Load the released model through FunASR and keep its encoder."""
         super().__init__()
+        if mask_time_prob < 0 or mask_time_prob >= 1:
+            raise ValueError(f"mask_time_prob must be in [0, 1), got {mask_time_prob}")
+        if mask_time_prob > 0 and freeze_encoder:
+            raise ValueError(
+                "mask_time_prob needs a trained encoder: a frozen encoder runs "
+                "in evaluation mode, where nothing is masked."
+            )
+        if mask_time_prob > 0 and mask_time_length < 1:
+            raise ValueError(f"mask_time_length must be >= 1, got {mask_time_length}")
         try:
             from funasr import AutoModel
         except ImportError as e:
@@ -646,6 +705,28 @@ class Emotion2vecFrontend(AbsFrontend):
             # FunASR's audio encoder calls it with the defaults of
             # ``get_alibi_bias`` (one dimension, Manhattan distance).
             audio.get_alibi_bias = _AlibiBias(dims=1, distance="manhattan")
+        self.mask_time_prob = float(mask_time_prob)
+        if self.mask_time_prob > 0:
+            cfg = audio.modality_cfg
+            # The settings the masking here assumes, which the released model
+            # has: masked frames zeroed, no inverse masks, no extra or dropped
+            # masks, no channel masks.
+            expected = {
+                "encoder_zero_mask": True,
+                "inverse_mask": False,
+                "add_masks": False,
+                "mask_dropout": 0.0,
+                "keep_masked_pct": 0.0,
+                "mask_channel_prob": 0.0,
+                "mask_prob_min": None,
+            }
+            for key, value in expected.items():
+                if getattr(cfg, key) != value:
+                    raise ValueError(
+                        f"Emotion2vecFrontend masking expects {key}={value}, "
+                        f"the model has {getattr(cfg, key)}."
+                    )
+        self.mask_time_length = int(mask_time_length)
         if self.freeze_encoder:
             model.requires_grad_(False)
             model.eval()
@@ -674,6 +755,34 @@ class Emotion2vecFrontend(AbsFrontend):
     def output_size(self) -> int:
         """Return the width of one output frame."""
         return int(self.encoder.cfg.get("embed_dim"))
+
+    def _masked_features(self, extractor, speech, padding_mask) -> dict:
+        """Run the feature extractor with time masks, as its forward does."""
+        from funasr.models.emotion2vec.fairseq_modules import compute_mask_indices
+
+        local = extractor.local_features(speech)
+        frame_padding = extractor.convert_padding_mask(local, padding_mask)
+        # The arguments of FunASR's own call, without the ones its copy of
+        # the function lacks (add_masks off, no seeds).
+        mask = compute_mask_indices(
+            tuple(local.shape[:2]),
+            frame_padding,
+            self.mask_time_prob,
+            self.mask_time_length,
+            min_masks=1,
+            require_same_masks=True,
+            mask_dropout=0.0,
+        )
+        mask = torch.from_numpy(mask).to(local.device)
+        return extractor.contextualized_features(
+            local,
+            padding_mask,
+            True,
+            False,
+            clone_batch=1,
+            mask_seeds=None,
+            precomputed_mask=mask,
+        )
 
     def train(self, mode: bool = True) -> "Emotion2vecFrontend":
         """Set the training mode, keeping a frozen encoder in evaluation mode."""
@@ -708,15 +817,18 @@ class Emotion2vecFrontend(AbsFrontend):
         with torch.set_grad_enabled(
             torch.is_grad_enabled() and not self.freeze_encoder
         ):
-            out = extractor(
-                speech,
-                padding_mask,
-                False,
-                remove_masked=False,
-                clone_batch=1,
-                mask_seeds=None,
-                precomputed_mask=None,
-            )
+            if self.training and self.mask_time_prob > 0:
+                out = self._masked_features(extractor, speech, padding_mask)
+            else:
+                out = extractor(
+                    speech,
+                    padding_mask,
+                    False,
+                    remove_masked=False,
+                    clone_batch=1,
+                    mask_seeds=None,
+                    precomputed_mask=None,
+                )
             x = out["x"]
             frame_padding = out["padding_mask"]
             alibi_bias = out.get("alibi_bias", None)
