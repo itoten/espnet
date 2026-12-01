@@ -359,6 +359,41 @@ def test_wav2vec2_frozen_encoder_stays_in_eval_without_gradients():
     assert torch.allclose(frames, again)
 
 
+def test_wav2vec2_last_state_after_norm_uses_the_normalised_output():
+    frontend = Wav2Vec2Frontend(
+        _tiny_hubert(layers=2), multilayer_feature=True, last_state_after_norm=True
+    ).eval()
+    # Put all the weight on the last state.
+    with torch.no_grad():
+        frontend.featurizer.weights.copy_(torch.tensor([-1e4, -1e4, 0.0]))
+    speech, lengths = _speech([3200], total=3200)
+
+    frames, _ = frontend(speech, lengths)
+
+    out = frontend.encoder(
+        speech, attention_mask=torch.ones_like(speech, dtype=torch.long), output_hidden_states=True
+    )
+    assert torch.allclose(frames, out.last_hidden_state, atol=1e-5)
+    assert not torch.allclose(frames, out.hidden_states[-1], atol=1e-3)
+
+
+def test_wav2vec2_last_state_after_norm_trains_the_final_norm():
+    frontend = Wav2Vec2Frontend(
+        _tiny_hubert(), multilayer_feature=True, last_state_after_norm=True
+    ).train()
+    speech, lengths = _speech([3200], total=3200)
+
+    frames, _ = frontend(speech, lengths)
+    frames.sum().backward()
+
+    assert frontend.encoder.encoder.layer_norm.weight.grad is not None
+
+
+def test_wav2vec2_last_state_after_norm_needs_the_weighted_sum():
+    with pytest.raises(ValueError):
+        Wav2Vec2Frontend(_tiny_hubert(), last_state_after_norm=True)
+
+
 def test_wav2vec2_default_is_the_last_hidden_state():
     encoder = _tiny_hubert().eval()
     frontend = Wav2Vec2Frontend(encoder).eval()
@@ -686,3 +721,124 @@ def test_cls_model_collect_feats_gives_the_logmel_of_a_logmel_frontend():
     assert set(feats) == {"feats", "feats_lengths", "logmel", "logmel_lengths"}
     assert feats["logmel"].shape[-1] == 80
     assert feats["logmel_lengths"].tolist() == [101, 51]
+
+
+def _tiny_whisper(layers=2):
+    from transformers import WhisperConfig, WhisperModel
+
+    torch.manual_seed(0)
+    config = WhisperConfig(
+        d_model=16,
+        encoder_layers=layers,
+        decoder_layers=1,
+        encoder_attention_heads=2,
+        decoder_attention_heads=2,
+        encoder_ffn_dim=32,
+        decoder_ffn_dim=32,
+        num_mel_bins=80,
+    )
+    return WhisperModel(config)
+
+
+def test_whisper_frozen_encoder_stays_in_eval_without_gradients():
+    frontend = WhisperFrontend(
+        _tiny_whisper(), WhisperFeatureExtractor(), freeze_encoder=True
+    )
+    frontend.train()
+    assert not frontend.encoder.training
+    assert not any(p.requires_grad for p in frontend.encoder.parameters())
+
+    frames, _ = frontend(*_speech([16000, 8000]))
+
+    assert not frames.requires_grad
+
+
+def test_whisper_freeze_and_lora_are_exclusive():
+    with pytest.raises(ValueError):
+        WhisperFrontend(
+            _tiny_whisper(),
+            WhisperFeatureExtractor(),
+            freeze_encoder=True,
+            lora={"rank": 2, "alpha": 1, "layers": [1]},
+        )
+
+
+def test_whisper_lora_trains_only_the_adapters_of_the_chosen_layers():
+    pytest.importorskip("loralib")
+    frontend = WhisperFrontend(
+        _tiny_whisper(),
+        WhisperFeatureExtractor(),
+        lora={"rank": 2, "alpha": 1, "layers": [1], "modules": ["fc1", "fc2"]},
+    )
+    trainable = sorted(
+        n for n, p in frontend.encoder.named_parameters() if p.requires_grad
+    )
+    assert trainable == [
+        "layers.1.fc1.lora_A",
+        "layers.1.fc1.lora_B",
+        "layers.1.fc2.lora_A",
+        "layers.1.fc2.lora_B",
+    ]
+    assert frontend.encoder.training == frontend.training
+
+
+def test_whisper_lora_starts_as_the_pre_trained_encoder():
+    pytest.importorskip("loralib")
+    speech, lengths = _speech([16000, 8000])
+    plain = WhisperFrontend(_tiny_whisper(), WhisperFeatureExtractor()).eval()
+    lora = WhisperFrontend(
+        _tiny_whisper(),
+        WhisperFeatureExtractor(),
+        lora={"rank": 2, "alpha": 1, "layers": [0, 1]},
+    ).eval()
+
+    with torch.no_grad():
+        expected, _ = plain(speech, lengths)
+        got, _ = lora(speech, lengths)
+
+    assert torch.allclose(got, expected, atol=1e-5)
+
+
+def test_whisper_lora_is_never_merged_into_the_weights():
+    pytest.importorskip("loralib")
+    frontend = WhisperFrontend(
+        _tiny_whisper(),
+        WhisperFeatureExtractor(),
+        lora={"rank": 2, "alpha": 1, "layers": [1]},
+    )
+    fc1 = frontend.encoder.layers[1].fc1
+    with torch.no_grad():
+        fc1.lora_B.fill_(0.5)
+    weight = fc1.weight.detach().clone()
+    speech, lengths = _speech([16000, 8000])
+
+    frontend.train()
+    with torch.no_grad():
+        train_out, _ = frontend(speech, lengths)
+    frontend.eval()
+    with torch.no_grad():
+        eval_out, _ = frontend(speech, lengths)
+
+    with torch.no_grad():
+        fc1.lora_B.zero_()
+        plain_out, _ = frontend(speech, lengths)
+
+    assert torch.equal(fc1.weight, weight)
+    assert torch.allclose(train_out, eval_out, atol=1e-5)
+    # The adapters do change the output, in both modes.
+    assert not torch.allclose(eval_out, plain_out, atol=1e-5)
+
+
+def test_whisper_lora_adapters_get_gradients():
+    pytest.importorskip("loralib")
+    frontend = WhisperFrontend(
+        _tiny_whisper(),
+        WhisperFeatureExtractor(),
+        lora={"rank": 2, "alpha": 1, "layers": [1]},
+    ).train()
+    frames, _ = frontend(*_speech([16000, 8000]))
+    frames.sum().backward()
+
+    fc1 = frontend.encoder.layers[1].fc1
+    # lora_B starts at zero, so only it gets a gradient on the first step.
+    assert fc1.lora_B.grad is not None and fc1.lora_B.grad.abs().sum() > 0

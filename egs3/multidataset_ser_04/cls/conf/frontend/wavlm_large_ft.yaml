@@ -1,0 +1,33 @@
+# WavLM Large (microsoft/wavlm-large), fine-tuned whole, its convolutional feature encoder included.
+# The head reads a learned weighted sum of all 25 hidden states (ESPnet's
+# Featureizer); the last of them is the encoder's output after its final layer
+# normalisation, as in Transformers 4.x (`last_state_after_norm`).
+# Each waveform is standardised on its own (zero mean, unit variance over its
+# valid samples, ESPnet's UtteranceMVN), as in the model's pre-training.
+# LayerDrop is off: Transformers records hidden states only from the layers
+# that ran, so a skipped layer would leave the weighted sum short. The
+# model's own time masking is off as well (`mask_time_prob: 0`); the
+# `specaug` augmentation configs turn it back on.
+_target_: espnet3.systems.cls.src.frontend.Wav2Vec2Frontend
+encoder:
+  _target_: transformers.AutoModel.from_pretrained
+  pretrained_model_name_or_path: microsoft/wavlm-large
+  # Always load the weights in float32 (Transformers 5 otherwise follows
+  # the checkpoint's dtype).
+  dtype: float32
+  # Eager attention: Hugging Face's WavLM has no SDPA implementation.
+  layerdrop: 0.0
+  mask_time_prob: 0.0
+normalize:
+  _target_: espnet2.layers.utterance_mvn.UtteranceMVN
+  norm_means: true
+  norm_vars: true
+  # Floor on the deviation, about that of Hugging Face's feature extractor
+  # (sqrt of its 1e-7 on the variance).
+  eps: 3.0e-4
+multilayer_feature: true
+last_state_after_norm: true
+freeze_subsampling: false
+compile_layers: true
+compile_feature_encoder: true
+max_train_crop: 0.0

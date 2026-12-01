@@ -8,6 +8,7 @@ from torch import nn
 from espnet3.systems.cls.src.model import (
     ClassificationHead,
     ClsModel,
+    PointwiseConvHead,
     WaveformNormalize,
 )
 
@@ -287,3 +288,46 @@ def test_rejects_a_label_outside_the_classes(bad):
 
     with pytest.raises(ValueError, match="7 classes"):
         _model()(**batch)
+
+
+def test_pointwise_conv_head_maps_frames_to_logits():
+    head = PointwiseConvHead(4, 7, hidden_size=8)
+    logits = head(torch.randn(2, 10, 4), torch.tensor([10, 6]))
+    assert logits.shape == (2, 7)
+
+
+def test_pointwise_conv_head_averages_only_the_valid_frames():
+    head = PointwiseConvHead(4, 7, hidden_size=8).eval()
+    frames = torch.randn(2, 10, 4)
+    lengths = torch.tensor([10, 6])
+    with torch.no_grad():
+        batched = head(frames, lengths)[1]
+        alone = head(frames[1:, :6], lengths[1:])[0]
+    assert torch.allclose(batched, alone, atol=1e-6)
+
+
+def test_pointwise_conv_head_type_in_the_model():
+    model = _model(head_type="pointwise_conv").eval()
+    assert model.pooling is None
+    assert isinstance(model.head, PointwiseConvHead)
+    batch = _batch()
+    with torch.no_grad():
+        logits = model.compute_logits(batch["speech"], batch["speech_lengths"])
+    assert logits.shape == (3, 7)
+    loss, stats, weight = model(**batch)
+    assert torch.isfinite(loss)
+
+
+def test_pointwise_conv_head_pools_only_the_frames_the_frontend_reports():
+    model = _model(head_type="pointwise_conv").eval()
+    speech = torch.randn(2, 16000)
+    lengths = torch.tensor([16000, 8000])
+    with torch.no_grad():
+        batched = model.compute_logits(speech, lengths)[1]
+        alone = model.compute_logits(speech[1:, :8000], lengths[1:])[0]
+    assert torch.allclose(batched, alone, atol=1e-6)
+
+
+def test_rejects_an_unknown_head_type():
+    with pytest.raises(ValueError):
+        _model(head_type="lstm")

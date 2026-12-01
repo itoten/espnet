@@ -22,6 +22,7 @@ from espnet2.asr.frontend.abs_frontend import AbsFrontend
 from espnet2.asr.frontend.default import DefaultFrontend
 
 __all__ = [
+    "Emotion2vecFrontend",
     "LogMelTransformerFrontend",
     "LogMelEncoderFrontend",
     "OwsmFrontend",
@@ -93,6 +94,15 @@ class Wav2Vec2Frontend(AbsFrontend):
             weighted sum (with ``multilayer_feature``), the pooling and the
             head learn. Evaluation mode also turns off the encoder's own
             time masking, dropout and LayerDrop.
+        last_state_after_norm: With ``multilayer_feature``, whether the last
+            state of the weighted sum is the encoder's output after its
+            final layer normalisation (``last_hidden_state``) instead of the
+            last layer's output before it. Transformers 4.x returned the
+            normalised output as the last hidden state; from 5.x the hidden
+            states come from the layers alone, which leaves the final layer
+            normalisation unused. Only for the encoders that normalise after
+            their last layer (``do_stable_layer_norm``, such as HuBERT Large
+            and WavLM Large).
         max_train_crop: In training, cut every waveform of a batch to the
             shortest one when that removes at most this fraction of the
             padded length (``0`` never cuts). A batch without padding needs
@@ -123,6 +133,7 @@ class Wav2Vec2Frontend(AbsFrontend):
         max_train_crop: float = 0.0,
         multilayer_feature: bool = False,
         freeze_encoder: bool = False,
+        last_state_after_norm: bool = False,
     ) -> None:
         """Keep the encoder, optionally freeze its front and compile it."""
         super().__init__()
@@ -130,6 +141,16 @@ class Wav2Vec2Frontend(AbsFrontend):
         self.normalize = normalize
         self.max_train_crop = float(max_train_crop)
         self.freeze_encoder = bool(freeze_encoder)
+        self.last_state_after_norm = bool(last_state_after_norm)
+        if self.last_state_after_norm and not multilayer_feature:
+            raise ValueError("last_state_after_norm needs multilayer_feature.")
+        if self.last_state_after_norm and not getattr(
+            encoder.config, "do_stable_layer_norm", False
+        ):
+            raise ValueError(
+                "last_state_after_norm is only for encoders that normalise after "
+                "their last layer (do_stable_layer_norm)."
+            )
         if self.freeze_encoder:
             encoder.requires_grad_(False)
             encoder.eval()
@@ -214,7 +235,16 @@ class Wav2Vec2Frontend(AbsFrontend):
             else:
                 out = self.encoder(speech, attention_mask=mask)
         if self.featurizer is not None:
-            frames = self.featurizer(list(out.hidden_states))
+            states = list(out.hidden_states)
+            if self.last_state_after_norm:
+                states[-1] = out.last_hidden_state
+            # Featureizer would silently drop extra states.
+            if len(states) != self.featurizer.weights.numel():
+                raise RuntimeError(
+                    f"expected {self.featurizer.weights.numel()} hidden states, "
+                    f"got {len(states)}"
+                )
+            frames = self.featurizer(states)
         else:
             frames = out.last_hidden_state
         # The encoder owns its convolutional strides, so it is the only thing
@@ -308,6 +338,17 @@ class WhisperFrontend(AbsFrontend):
         sampling_rate: Sampling rate of the waveforms.
         freeze_subsampling: Whether to freeze the two convolutions in front of
             the transformer layers.
+        freeze_encoder: Whether to freeze the whole encoder and run it in
+            evaluation mode without gradients: only the head learns.
+        lora: Optional LoRA settings, ``{rank, alpha, layers, modules}``: the
+            encoder is frozen and LoRA adapters (ESPnet's
+            ``create_lora_adapter``, loralib) are added to the linear layers
+            ``modules`` (such as ``[fc1, fc2]``) of the transformer layers
+            ``layers`` (0-based indices); only the adapters and the head learn.
+            The adapters are never merged into the frozen weights (loralib's
+            ``merge_weights`` off), so a checkpoint always holds the
+            pre-trained weights and the adapters apart, in training and in
+            evaluation mode alike.
 
     Examples:
         .. code-block:: yaml
@@ -328,12 +369,18 @@ class WhisperFrontend(AbsFrontend):
         feature_extractor,
         sampling_rate: int = 16000,
         freeze_subsampling: bool = True,
+        freeze_encoder: bool = False,
+        lora: Optional[dict] = None,
+        compile_layers: bool = False,
     ) -> None:
         """Keep the encoder and drop the decoder."""
         super().__init__()
         self.encoder = whisper.get_encoder()
         self.feature_extractor = feature_extractor
         self.sampling_rate = sampling_rate
+        if freeze_encoder and lora is not None:
+            raise ValueError("Set freeze_encoder or lora, not both.")
+        self.freeze_encoder = bool(freeze_encoder)
         # Whisper's positional embeddings are fixed sinusoids. Transformers
         # freezes them at construction, but from_pretrained hands them back
         # trainable, so they are frozen again here.
@@ -341,6 +388,55 @@ class WhisperFrontend(AbsFrontend):
         if freeze_subsampling:
             for conv in (self.encoder.conv1, self.encoder.conv2):
                 conv.requires_grad_(False)
+        if self.freeze_encoder:
+            self.encoder.requires_grad_(False)
+            self.encoder.eval()
+        if lora is not None:
+            self._add_lora(**lora)
+        # After LoRA, so that the compiled layers hold the adapters.
+        if compile_layers:
+            for layer in self.encoder.layers:
+                layer.compile(dynamic=True)
+
+    def _add_lora(
+        self,
+        rank: int,
+        alpha: float,
+        layers: Sequence[int],
+        modules: Sequence[str] = ("fc1", "fc2"),
+        dropout: float = 0.0,
+    ) -> None:
+        """Freeze the encoder and add LoRA adapters to the chosen linears."""
+        from espnet2.layers.create_adapter_fn import create_lora_adapter
+
+        self.encoder.requires_grad_(False)
+        targets = [f"layers.{i}.{m}" for i in layers for m in modules]
+        create_lora_adapter(
+            self.encoder,
+            rank=rank,
+            alpha=alpha,
+            dropout_rate=dropout,
+            target_modules=targets,
+        )
+        import loralib
+
+        for module in self.encoder.modules():
+            if isinstance(module, loralib.LoRALayer):
+                module.merge_weights = False
+                # create_lora_adapter's eval() has already "merged" the
+                # adapters (a no-op, lora_B starts at zero) and marked them
+                # merged, which makes loralib skip them in forward. Unmark
+                # them: the adapters always run beside the frozen weights.
+                module.merged = False
+        # create_lora_adapter leaves the encoder in evaluation mode.
+        self.encoder.train(self.training)
+
+    def train(self, mode: bool = True) -> "WhisperFrontend":
+        """Set the training mode, keeping a frozen encoder in evaluation mode."""
+        super().train(mode)
+        if self.freeze_encoder:
+            self.encoder.eval()
+        return self
 
     def output_size(self) -> int:
         """Return the width of one output frame."""
@@ -367,7 +463,10 @@ class WhisperFrontend(AbsFrontend):
             device=str(speech.device),
         )
         input_features = features["input_features"].to(speech.device)
-        frames = self.encoder(input_features).last_hidden_state
+        with torch.set_grad_enabled(
+            torch.is_grad_enabled() and not self.freeze_encoder
+        ):
+            frames = self.encoder(input_features).last_hidden_state
 
         # The extractor makes one mel frame per hop and the second convolution
         # halves the frame count, rounding up.
@@ -375,6 +474,286 @@ class WhisperFrontend(AbsFrontend):
         mel_frames = torch.div(samples, extractor.hop_length, rounding_mode="floor")
         frame_lengths = torch.div(mel_frames + 1, 2, rounding_mode="floor")
         return frames, torch.clamp(frame_lengths, min=1).to(torch.long)
+
+
+class _AlibiBias:
+    """FunASR's ALiBi bias for one length, with a batch dimension of one."""
+
+    def __init__(self, dims: int, distance: str) -> None:
+        self.dims = dims
+        self.distance = distance
+        self.key = None
+        self.bias = None
+
+    def __call__(self, batch_size, time_steps, heads, dtype, device, **kwargs):
+        """Return the ``(1, heads, T, T)`` bias (``batch_size`` is ignored)."""
+        from funasr.models.emotion2vec.base import get_alibi
+
+        # The bias depends only on |i - j|, so the one for the longest length
+        # seen holds every shorter one in its top-left corner.
+        key = (heads, dtype, str(device))
+        if key != self.key or self.bias.size(-1) < time_steps:
+            size = time_steps
+            if key == self.key:
+                size = max(size, self.bias.size(-1))
+            self.bias = (
+                get_alibi(size, heads, dims=self.dims, distance=self.distance)
+                .to(dtype=dtype, device=device)
+                .view(1, heads, size, size)
+            )
+            self.key = key
+        return self.bias[:, :, :time_steps, :time_steps]
+
+
+def _sdpa_alt_attention(self, x, padding_mask=None, alibi_bias=None):
+    """FunASR's ``AltAttention.forward`` with ``scaled_dot_product_attention``.
+
+    The same computation as the original (scaled ``q k^T``, plus the ALiBi
+    bias on its first heads, minus infinity at the padding, softmax, times
+    ``v``), with the bias and the padding given as one additive mask.
+    """
+    B, N, C = x.shape
+    qkv = (
+        self.qkv(x)
+        .reshape(B, N, 3, self.num_heads, C // self.num_heads)
+        .permute(2, 0, 3, 1, 4)
+    )
+    q, k, v = qkv[0], qkv[1], qkv[2]
+    mask = None
+    if alibi_bias is not None:
+        mask = torch.zeros(
+            (B, self.num_heads, N, N), dtype=q.dtype, device=q.device
+        )
+        mask[:, : alibi_bias.size(1)] = mask[:, : alibi_bias.size(1)] + alibi_bias.to(
+            q.dtype
+        )
+    if padding_mask is not None and padding_mask.any():
+        pad = torch.zeros((B, 1, 1, N), dtype=q.dtype, device=q.device).masked_fill(
+            padding_mask.bool()[:, None, None, :], float("-inf")
+        )
+        mask = pad if mask is None else mask + pad
+    x = F.scaled_dot_product_attention(
+        q,
+        k,
+        v,
+        attn_mask=mask,
+        dropout_p=self.attn_drop.p if self.training else 0.0,
+        scale=self.scale,
+    )
+    x = x.transpose(1, 2).reshape(B, N, C)
+    x = self.proj(x)
+    x = self.proj_drop(x)
+    return x
+
+
+class Emotion2vecFrontend(AbsFrontend):
+    """emotion2vec / emotion2vec+ encoder (data2vec 2.0 style) on the waveform.
+
+    ESPnet has no implementation of emotion2vec, so the released model is
+    loaded through FunASR (``pip install funasr``) and its encoder is run here
+    the way FunASR's ``extract_features`` runs it (no masking, the extra
+    tokens removed), except that the output of every block is kept for the
+    weighted sum. The released classification head (``proj``) and the
+    pre-training decoder are not used and are frozen.
+
+    The blocks are post-LN (``layer_norm_first: false``): each block's output
+    is already normalised, and the model has no final normalisation.
+
+    Args:
+        model_tag: Model name on the hub given by ``hub``.
+        hub: ``hf`` (Hugging Face) or ``ms`` (ModelScope).
+        normalize: Optional module standardising the waveform before the
+            encoder, such as ESPnet's ``UtteranceMVN``. emotion2vec was
+            pre-trained on waveforms standardised per utterance.
+        multilayer_feature: Whether to give the classifier a learned weighted
+            sum (ESPnet's ``Featureizer``) of the input to the blocks and the
+            output of every block, instead of the last block's output.
+        freeze_encoder: Whether to freeze the whole encoder and run it in
+            evaluation mode without gradients: only the weighted sum and the
+            head learn.
+        sdpa: Whether to compute each block's attention (the 8 blocks and the
+            4 of the feature extractor's context encoder) with PyTorch's
+            ``scaled_dot_product_attention`` instead of FunASR's explicit
+            ``softmax(q k^T + bias) v``. The ALiBi bias and the padding go in
+            as an additive mask, so the result is the same up to rounding,
+            and the attention probabilities of every layer are no longer kept
+            for the backward pass, which is what limits the batch. In bf16
+            training the mask is added in bf16 where FunASR adds it in float32
+            (a rounding difference of the order of bf16's own).
+        compile_blocks: Whether to compile each of those blocks and the
+            convolutional feature encoder with ``torch.compile`` (``dynamic=True``).
+
+    Examples:
+        .. code-block:: yaml
+
+            frontend:
+              _target_: espnet3.systems.cls.src.frontend.Emotion2vecFrontend
+              model_tag: emotion2vec/emotion2vec_plus_large
+    """
+
+    def __init__(
+        self,
+        model_tag: str = "emotion2vec/emotion2vec_plus_large",
+        hub: str = "hf",
+        normalize: Optional[nn.Module] = None,
+        multilayer_feature: bool = True,
+        freeze_encoder: bool = False,
+        sdpa: bool = False,
+        compile_blocks: bool = False,
+    ) -> None:
+        """Load the released model through FunASR and keep its encoder."""
+        super().__init__()
+        try:
+            from funasr import AutoModel
+        except ImportError as e:
+            raise ImportError(
+                "Emotion2vecFrontend needs FunASR: `pip install funasr`."
+            ) from e
+        # FunASR's AutoModel resets every random seed to 0 and the number of
+        # torch threads to 4 while it builds the model. Keep the run's seed
+        # (set before the model is built) and threads as they were.
+        import random
+
+        import numpy as np
+
+        states = (random.getstate(), np.random.get_state(), torch.get_num_threads())
+        with torch.random.fork_rng(devices=[]):
+            model = AutoModel(
+                model=model_tag, hub=hub, device="cpu", disable_update=True
+            ).model
+        random.setstate(states[0])
+        np.random.set_state(states[1])
+        torch.set_num_threads(states[2])
+        if model.cfg.get("layerdrop", 0) != 0:
+            raise ValueError("Emotion2vecFrontend expects layerdrop 0.")
+        self.encoder = model
+        self.normalize = normalize
+        self.freeze_encoder = bool(freeze_encoder)
+        # Not used here: the released head and the pre-training decoder.
+        if model.proj is not None:
+            model.proj.requires_grad_(False)
+        audio = model.modality_encoders["AUDIO"]
+        if getattr(audio, "decoder", None) is not None:
+            audio.decoder.requires_grad_(False)
+        if audio.get_alibi_bias is not None:
+            # FunASR caches the ALiBi bias at the largest batch size times the
+            # longest length seen so far, so a batch of thousands of short
+            # utterances followed by one of 30-second utterances asks for
+            # hundreds of GiB. The bias depends on the length only: build it
+            # once per length with a batch dimension of one, which broadcasts
+            # over the batch wherever FunASR (or ``_sdpa_alt_attention``)
+            # adds it.
+            # FunASR's audio encoder calls it with the defaults of
+            # ``get_alibi_bias`` (one dimension, Manhattan distance).
+            audio.get_alibi_bias = _AlibiBias(dims=1, distance="manhattan")
+        if self.freeze_encoder:
+            model.requires_grad_(False)
+            model.eval()
+        self.featurizer = None
+        if multilayer_feature:
+            from espnet2.asr.frontend.espnet_ssl import Featureizer
+
+            # The input to the blocks, then each block's output.
+            self.featurizer = Featureizer(len(model.blocks) + 1)
+        # The 8 blocks and the 4 blocks of the feature extractor's context
+        # encoder (the "prenet") are the same kind of block.
+        blocks = list(model.blocks) + list(audio.context_encoder.blocks)
+        if sdpa:
+            import types
+
+            for block in blocks:
+                if getattr(block.attn, "cosine_attention", False):
+                    raise ValueError("sdpa does not cover cosine attention.")
+                block.attn.forward = types.MethodType(_sdpa_alt_attention, block.attn)
+        if compile_blocks:
+            for block in blocks:
+                block.compile(dynamic=True)
+            # The convolutional feature encoder on the waveform as well.
+            model.modality_encoders["AUDIO"].local_encoder.compile(dynamic=True)
+
+    def output_size(self) -> int:
+        """Return the width of one output frame."""
+        return int(self.encoder.cfg.get("embed_dim"))
+
+    def train(self, mode: bool = True) -> "Emotion2vecFrontend":
+        """Set the training mode, keeping a frozen encoder in evaluation mode."""
+        super().train(mode)
+        if self.freeze_encoder:
+            self.encoder.eval()
+        return self
+
+    def forward(
+        self, speech: torch.Tensor, speech_lengths: torch.Tensor
+    ) -> Tuple[torch.Tensor, torch.Tensor]:
+        """Encode a batch of waveforms.
+
+        Args:
+            speech: Waveforms of shape ``(B, samples)``.
+            speech_lengths: Valid sample count per waveform, shape ``(B,)``.
+
+        Returns:
+            tuple: Frames of shape ``(B, T, D)`` and the valid frame count per
+            waveform.
+        """
+        if self.normalize is not None:
+            speech, speech_lengths = self.normalize(speech, speech_lengths)
+        # fairseq's convention: True marks padding.
+        padding_mask = (
+            torch.arange(speech.size(1), device=speech.device)[None, :]
+            >= speech_lengths[:, None]
+        )
+        model = self.encoder
+        extractor = model.modality_encoders["AUDIO"]
+        extra = extractor.modality_cfg.num_extra_tokens
+        with torch.set_grad_enabled(
+            torch.is_grad_enabled() and not self.freeze_encoder
+        ):
+            out = extractor(
+                speech,
+                padding_mask,
+                False,
+                remove_masked=False,
+                clone_batch=1,
+                mask_seeds=None,
+                precomputed_mask=None,
+            )
+            x = out["x"]
+            frame_padding = out["padding_mask"]
+            alibi_bias = out.get("alibi_bias", None)
+            alibi_scale = out.get("alibi_scale", None)
+            if model.dropout_input is not None:
+                x = model.dropout_input(x)
+            states = [x]
+            for i, block in enumerate(model.blocks):
+                bias = alibi_bias
+                if bias is not None and alibi_scale is not None:
+                    scale = (
+                        alibi_scale[i]
+                        if alibi_scale.size(0) > 1
+                        else alibi_scale.squeeze(0)
+                    )
+                    bias = bias * scale.type_as(bias)
+                x, _ = block(x, padding_mask=frame_padding, alibi_bias=bias)
+                states.append(x)
+            if model.norm is not None:
+                states[-1] = model.norm(states[-1])
+        states = [state[:, extra:] for state in states]
+        if self.featurizer is not None:
+            if len(states) != self.featurizer.weights.numel():
+                raise RuntimeError(
+                    f"expected {self.featurizer.weights.numel()} states, "
+                    f"got {len(states)}"
+                )
+            frames = self.featurizer(states)
+        else:
+            frames = states[-1]
+        if frame_padding is None:
+            frame_lengths = torch.full(
+                (frames.size(0),), frames.size(1), device=frames.device
+            )
+        else:
+            frame_lengths = (~frame_padding[:, extra:]).sum(dim=-1)
+        return frames, frame_lengths.to(torch.long)
 
 
 def load_s2t_model(model_tag: str) -> nn.Module:

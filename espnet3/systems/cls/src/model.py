@@ -13,7 +13,7 @@ from torch import nn
 
 from espnet3.systems.cls.src.pooling import AttentiveStatisticsPooling
 
-__all__ = ["ClassificationHead", "WaveformNormalize", "ClsModel"]
+__all__ = ["ClassificationHead", "PointwiseConvHead", "WaveformNormalize", "ClsModel"]
 
 logger = logging.getLogger(__name__)
 
@@ -133,6 +133,76 @@ class ClassificationHead(nn.Module):
         return self.output(hidden)
 
 
+class PointwiseConvHead(nn.Module):
+    """Pointwise convolutions, a mean over the valid frames and two linear layers.
+
+    The downstream model of Vox-Profile (Feng et al., 2025) and SAILER (its
+    emotion system), which follows Pepino et al. (2021): three 1-D
+    convolutions of kernel 1 (256 filters; ReLU and dropout after the first
+    two), the mean over each sequence's valid frames, then
+    ``Linear(256, 256) -> ReLU -> Linear(256, num_classes)`` without dropout.
+    The layer sizes and order are those of Vox-Profile's released emotion
+    models (``src/model/emotion/wavlm_emotion.py`` and ``whisper_emotion.py``
+    of https://github.com/tiantiaf0627/vox-profile-release).
+
+    ESPnet has no such head: ``espnet2.cls.decoder.LinearDecoder`` pools and
+    applies one linear layer. The mean over the valid frames is ESPnet's
+    ``espnet2.spk.pooling.mean_pooling.MeanPooling``.
+
+    Args:
+        input_size: Width of one input frame.
+        num_classes: Number of classes.
+        hidden_size: Filters of each convolution and width of the hidden
+            linear layer.
+        dropout: Dropout probability after the first two convolutions.
+
+    Examples:
+        >>> head = PointwiseConvHead(1024, 7)
+        >>> head(torch.randn(2, 50, 1024), torch.tensor([50, 30])).shape
+        torch.Size([2, 7])
+    """
+
+    def __init__(
+        self,
+        input_size: int,
+        num_classes: int,
+        hidden_size: int = 256,
+        dropout: float = 0.1,
+    ) -> None:
+        """Build the convolutions, the pooling and the classifier."""
+        from espnet2.spk.pooling.mean_pooling import MeanPooling
+
+        super().__init__()
+        self.conv = nn.Sequential(
+            nn.Conv1d(input_size, hidden_size, 1),
+            nn.ReLU(),
+            nn.Dropout(dropout),
+            nn.Conv1d(hidden_size, hidden_size, 1),
+            nn.ReLU(),
+            nn.Dropout(dropout),
+            nn.Conv1d(hidden_size, hidden_size, 1),
+        )
+        self.pooling = MeanPooling(hidden_size)
+        self.classifier = nn.Sequential(
+            nn.Linear(hidden_size, hidden_size),
+            nn.ReLU(),
+            nn.Linear(hidden_size, num_classes),
+        )
+
+    def forward(self, frames: torch.Tensor, lengths: torch.Tensor) -> torch.Tensor:
+        """Map frames to logits.
+
+        Args:
+            frames: Frame representations of shape ``(B, T, input_size)``.
+            lengths: Valid frame count per sequence, shape ``(B,)``.
+
+        Returns:
+            torch.Tensor: Logits of shape ``(B, num_classes)``.
+        """
+        hidden = self.conv(frames.transpose(1, 2))
+        return self.classifier(self.pooling(hidden, lengths))
+
+
 class ClsModel(nn.Module):
     """Single-label utterance classifier over a pre-trained speech encoder.
 
@@ -156,6 +226,10 @@ class ClsModel(nn.Module):
             class frequencies that ``prepare_labels`` writes.
         label_smoothing: Label smoothing of the cross-entropy, as
             ``lsm_weight`` of ESPnet2's classification model. 0 turns it off.
+        head_type: ``"asp"`` for attentive statistics pooling followed by
+            :class:`ClassificationHead` (``head_size``, ``head_layers``), or
+            ``"pointwise_conv"`` for :class:`PointwiseConvHead`, Vox-Profile's
+            downstream model (``head_size`` filters).
 
     Examples:
         Selected from a recipe's ``conf/training.yaml``:
@@ -182,6 +256,7 @@ class ClsModel(nn.Module):
         dropout: float = 0.5,
         class_weights: Optional[Union[str, Path, Sequence[float]]] = None,
         label_smoothing: float = 0.0,
+        head_type: str = "asp",
     ) -> None:
         """Assemble the frontend, the pooling layer and the head."""
         super().__init__()
@@ -193,14 +268,29 @@ class ClsModel(nn.Module):
         # (`nn.CrossEntropyLoss(label_smoothing=lsm_weight)`).
         self.label_smoothing = float(label_smoothing)
 
-        self.pooling = AttentiveStatisticsPooling(int(frontend.output_size()))
-        self.head = ClassificationHead(
-            self.pooling.output_size,
-            head_size,
-            self.num_classes,
-            num_layers=head_layers,
-            dropout=dropout,
-        )
+        self.head_type = str(head_type)
+        if self.head_type == "asp":
+            self.pooling = AttentiveStatisticsPooling(int(frontend.output_size()))
+            self.head = ClassificationHead(
+                self.pooling.output_size,
+                head_size,
+                self.num_classes,
+                num_layers=head_layers,
+                dropout=dropout,
+            )
+        elif self.head_type == "pointwise_conv":
+            # The pooling is inside the head, after its convolutions.
+            self.pooling = None
+            self.head = PointwiseConvHead(
+                int(frontend.output_size()),
+                self.num_classes,
+                hidden_size=head_size,
+                dropout=dropout,
+            )
+        else:
+            raise ValueError(
+                f"head_type must be 'asp' or 'pointwise_conv', got {head_type!r}"
+            )
 
         # `from_pretrained` hands back a model in eval mode, and Lightning does
         # not switch modes when training starts. Left alone, the encoder would
@@ -245,6 +335,8 @@ class ClsModel(nn.Module):
         if speech.dtype == torch.float64:
             speech = speech.float()
         frames, frame_lengths = self.frontend(speech, speech_lengths)
+        if self.pooling is None:
+            return self.head(frames, frame_lengths)
         return self.head(self.pooling(frames, frame_lengths))
 
     def forward(

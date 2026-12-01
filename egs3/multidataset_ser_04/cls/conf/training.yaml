@@ -1,0 +1,365 @@
+##########################################################
+#                    TRAINING SETTING                    #
+##########################################################
+# Settings shared by every encoder. Run with a per-encoder config,
+# `conf/training_<encoder>.yaml` (`hubert_large`: HuBERT Large fine-tuned;
+# `conformer`, `conformer_m`, `conformer_s`, `ebranchformer`: trained from
+# scratch on log-mel features), which adds the frontend from
+# `conf/frontend/<encoder>.yaml`, the experiment tag and the peak learning
+# rate; this file alone has no frontend. Everything else (data, head, loss,
+# batch, schedule, epochs) is shared, so the models differ only in their
+# encoder. Run the steps as separate commands (see the readme):
+#   python run.py --stages create_dataset remove_long_short prepare_labels \
+#       collect_stats --training_config conf/training_conformer.yaml
+#   python run.py --stages train --training_config conf/training_conformer.yaml
+#   python run.py --stages infer measure \
+#       --training_config conf/training_conformer.yaml \
+#       --inference_config conf/inference_conformer.yaml \
+#       --metrics_config conf/metrics.yaml
+#
+# `create_dataset` downloads and converts the corpora listed in
+# `dataset/config.yaml` (each with its own `egs3/<corpus>/cls` recipe), then
+# writes this recipe's merged manifests. Set MULTIDATASET_SER_04_ONLY to a
+# space-separated list of corpus names to prepare only those, e.g.
+# MULTIDATASET_SER_04_ONLY="ravdess emodb"; the merged manifests are then not
+# written.
+#
+##########################################################
+#                  SYSTEM AND PATH SETTING               #
+##########################################################
+# Left empty on purpose. Without it ESPnet3 instantiates `model` through Hydra
+# instead of routing it to an ESPnet2 task.
+task:
+
+# The merged manifests and the stage logs are written here. The WAV files
+# stay wherever each corpus's own `<CORPUS>_OUTPUT` points.
+data_dir: ${oc.env:MULTIDATASET_SER_04_OUTPUT,./data}
+
+create_dataset:
+  recipe_dir: ${recipe_dir}
+  only: ${oc.env:MULTIDATASET_SER_04_ONLY,null}
+
+# Workers for the stages that read many audio files (`remove_long_short`
+# reads every header, `collect_stats` every waveform). Set
+# MULTIDATASET_SER_04_WORKERS to the number of CPU cores to use; 1 by default.
+parallel:
+  env: local
+  n_workers: ${oc.decode:${oc.env:MULTIDATASET_SER_04_WORKERS,1}}
+  allow_overwrite_lock: false
+
+##########################################################
+#              LONG/SHORT FILTERING SETTING              #
+##########################################################
+# Applied to training, validation, every evaluation set and every development
+# set alike (the evaluation corpora of `dataset/config.yaml` and the
+# development sets of `conf/test_sets/dev.yaml`; keep the lists in step).
+# 0.5 s keeps every clip above the 11 frames the encoders' time masking needs
+# (`mask_time_length: 10` at 20 ms per frame), about 0.22 s at 16 kHz, and
+# above the 25 ms a WavLM input needs at all; some evaluation corpora hold
+# clips of a few milliseconds and others of several minutes.
+remove_long_short:
+  min_wav_duration: 0.5
+  max_wav_duration: 30
+  splits:
+    - train
+    - valid
+    - aesdd
+    - brytserc
+    - cafe
+    - cbesd
+    - cremad
+    - dailytalk
+    - dialogs_ru
+    - dusha
+    - ears
+    - emo_emilia
+    - emospeech_keywords
+    - emota
+    - emotiontalk
+    - emovdb
+    - jnv
+    - jvnv
+    - legov2
+    - mcaespps
+    - meld
+    - multidialog
+    - nemo
+    - nonverbaltts
+    - pavoque
+    - ravdess
+    - shemo
+    - tess
+    - thaiser
+    - turevdb
+    - utemo
+    - vesus
+    - vivae
+    - dev_ood_javanese_ser_2black0
+    - dev_ood_resd
+    - dev_ood_saraiki_ser
+    - dev_ood_thorsten
+    - dev_ood_uftbesd
+    - dev_id_albemo
+    - dev_id_banglaser
+    - dev_id_banspemo
+    - dev_id_bari_emospeech
+    - dev_id_baser
+    - dev_id_beat
+    - dev_id_berst
+    - dev_id_csemotions
+    - dev_id_eesc
+    - dev_id_emns
+    - dev_id_emodb
+    - dev_id_emogator
+    - dev_id_emotional_ema
+    - dev_id_emouerj
+    - dev_id_emozionalmente
+    - dev_id_eseravd
+    - dev_id_hikia
+    - dev_id_indianenglish
+    - dev_id_indowavesentiment
+    - dev_id_inesco
+    - dev_id_jlcorpus
+    - dev_id_kannada
+    - dev_id_kazemotts
+    - dev_id_maserc
+    - dev_id_mav
+    - dev_id_mesd
+    - dev_id_mess
+    - dev_id_oreau
+    - dev_id_polishemo
+    - dev_id_quechua
+    - dev_id_rasa
+    - dev_id_recanvo
+    - dev_id_santaliesc
+    - dev_id_ses_ed
+    - dev_id_ses_sd
+    - dev_id_sitb_osed
+    - dev_id_subesco
+    - dev_id_talromur3
+    - dev_id_telugu_emotion_kaggle
+    - dev_id_ua_ser
+    - dev_id_usc_emo_mri
+    - dev_id_ysed
+  save_path: ${data_dir}/manifest_filtered
+  manifest_paths:
+    train: ${data_dir}/manifest/train.tsv
+    valid: ${data_dir}/manifest/valid.tsv
+    aesdd: ${data_dir}/manifest/aesdd.tsv
+    brytserc: ${data_dir}/manifest/brytserc.tsv
+    cafe: ${data_dir}/manifest/cafe.tsv
+    cbesd: ${data_dir}/manifest/cbesd.tsv
+    cremad: ${data_dir}/manifest/cremad.tsv
+    dailytalk: ${data_dir}/manifest/dailytalk.tsv
+    dialogs_ru: ${data_dir}/manifest/dialogs_ru.tsv
+    dusha: ${data_dir}/manifest/dusha.tsv
+    ears: ${data_dir}/manifest/ears.tsv
+    emo_emilia: ${data_dir}/manifest/emo_emilia.tsv
+    emospeech_keywords: ${data_dir}/manifest/emospeech_keywords.tsv
+    emota: ${data_dir}/manifest/emota.tsv
+    emotiontalk: ${data_dir}/manifest/emotiontalk.tsv
+    emovdb: ${data_dir}/manifest/emovdb.tsv
+    jnv: ${data_dir}/manifest/jnv.tsv
+    jvnv: ${data_dir}/manifest/jvnv.tsv
+    legov2: ${data_dir}/manifest/legov2.tsv
+    mcaespps: ${data_dir}/manifest/mcaespps.tsv
+    meld: ${data_dir}/manifest/meld.tsv
+    multidialog: ${data_dir}/manifest/multidialog.tsv
+    nemo: ${data_dir}/manifest/nemo.tsv
+    nonverbaltts: ${data_dir}/manifest/nonverbaltts.tsv
+    pavoque: ${data_dir}/manifest/pavoque.tsv
+    ravdess: ${data_dir}/manifest/ravdess.tsv
+    shemo: ${data_dir}/manifest/shemo.tsv
+    tess: ${data_dir}/manifest/tess.tsv
+    thaiser: ${data_dir}/manifest/thaiser.tsv
+    turevdb: ${data_dir}/manifest/turevdb.tsv
+    utemo: ${data_dir}/manifest/utemo.tsv
+    vesus: ${data_dir}/manifest/vesus.tsv
+    vivae: ${data_dir}/manifest/vivae.tsv
+    dev_ood_javanese_ser_2black0: ${data_dir}/manifest/dev_ood_javanese_ser_2black0.tsv
+    dev_ood_resd: ${data_dir}/manifest/dev_ood_resd.tsv
+    dev_ood_saraiki_ser: ${data_dir}/manifest/dev_ood_saraiki_ser.tsv
+    dev_ood_thorsten: ${data_dir}/manifest/dev_ood_thorsten.tsv
+    dev_ood_uftbesd: ${data_dir}/manifest/dev_ood_uftbesd.tsv
+    dev_id_albemo: ${data_dir}/manifest/dev_id_albemo.tsv
+    dev_id_banglaser: ${data_dir}/manifest/dev_id_banglaser.tsv
+    dev_id_banspemo: ${data_dir}/manifest/dev_id_banspemo.tsv
+    dev_id_bari_emospeech: ${data_dir}/manifest/dev_id_bari_emospeech.tsv
+    dev_id_baser: ${data_dir}/manifest/dev_id_baser.tsv
+    dev_id_beat: ${data_dir}/manifest/dev_id_beat.tsv
+    dev_id_berst: ${data_dir}/manifest/dev_id_berst.tsv
+    dev_id_csemotions: ${data_dir}/manifest/dev_id_csemotions.tsv
+    dev_id_eesc: ${data_dir}/manifest/dev_id_eesc.tsv
+    dev_id_emns: ${data_dir}/manifest/dev_id_emns.tsv
+    dev_id_emodb: ${data_dir}/manifest/dev_id_emodb.tsv
+    dev_id_emogator: ${data_dir}/manifest/dev_id_emogator.tsv
+    dev_id_emotional_ema: ${data_dir}/manifest/dev_id_emotional_ema.tsv
+    dev_id_emouerj: ${data_dir}/manifest/dev_id_emouerj.tsv
+    dev_id_emozionalmente: ${data_dir}/manifest/dev_id_emozionalmente.tsv
+    dev_id_eseravd: ${data_dir}/manifest/dev_id_eseravd.tsv
+    dev_id_hikia: ${data_dir}/manifest/dev_id_hikia.tsv
+    dev_id_indianenglish: ${data_dir}/manifest/dev_id_indianenglish.tsv
+    dev_id_indowavesentiment: ${data_dir}/manifest/dev_id_indowavesentiment.tsv
+    dev_id_inesco: ${data_dir}/manifest/dev_id_inesco.tsv
+    dev_id_jlcorpus: ${data_dir}/manifest/dev_id_jlcorpus.tsv
+    dev_id_kannada: ${data_dir}/manifest/dev_id_kannada.tsv
+    dev_id_kazemotts: ${data_dir}/manifest/dev_id_kazemotts.tsv
+    dev_id_maserc: ${data_dir}/manifest/dev_id_maserc.tsv
+    dev_id_mav: ${data_dir}/manifest/dev_id_mav.tsv
+    dev_id_mesd: ${data_dir}/manifest/dev_id_mesd.tsv
+    dev_id_mess: ${data_dir}/manifest/dev_id_mess.tsv
+    dev_id_oreau: ${data_dir}/manifest/dev_id_oreau.tsv
+    dev_id_polishemo: ${data_dir}/manifest/dev_id_polishemo.tsv
+    dev_id_quechua: ${data_dir}/manifest/dev_id_quechua.tsv
+    dev_id_rasa: ${data_dir}/manifest/dev_id_rasa.tsv
+    dev_id_recanvo: ${data_dir}/manifest/dev_id_recanvo.tsv
+    dev_id_santaliesc: ${data_dir}/manifest/dev_id_santaliesc.tsv
+    dev_id_ses_ed: ${data_dir}/manifest/dev_id_ses_ed.tsv
+    dev_id_ses_sd: ${data_dir}/manifest/dev_id_ses_sd.tsv
+    dev_id_sitb_osed: ${data_dir}/manifest/dev_id_sitb_osed.tsv
+    dev_id_subesco: ${data_dir}/manifest/dev_id_subesco.tsv
+    dev_id_talromur3: ${data_dir}/manifest/dev_id_talromur3.tsv
+    dev_id_telugu_emotion_kaggle: ${data_dir}/manifest/dev_id_telugu_emotion_kaggle.tsv
+    dev_id_ua_ser: ${data_dir}/manifest/dev_id_ua_ser.tsv
+    dev_id_usc_emo_mri: ${data_dir}/manifest/dev_id_usc_emo_mri.tsv
+    dev_id_ysed: ${data_dir}/manifest/dev_id_ysed.tsv
+
+##########################################################
+#                  LABEL INVENTORY SETTING               #
+##########################################################
+prepare_labels:
+  save_path: ${data_dir}
+  filename: token_list
+  weights_filename: class_weights
+  manifest_path: ${data_dir}/manifest_filtered/train.tsv
+  add_symbol:
+    - "<unk>:-1"
+
+##########################################################
+#                    DATASET DEFINITION                  #
+##########################################################
+# `valid` is taken out of the training corpora as `validation` in
+# `dataset/config.yaml` says: the out-of-domain dev, the corpora held out
+# whole. It is what training validates on every epoch (loss, accuracy). The
+# two development sets are scored per corpus after training instead
+# (`conf/test_sets/dev.yaml`, see the readme), as are the evaluation sets
+# (`conf/test_sets/eval.yaml`).
+dataset:
+  train:
+    - data_src_args:
+        split: train
+  valid:
+    - data_src_args:
+        split: valid
+  preprocessor:
+    _target_: espnet2.train.preprocessor.CommonPreprocessor
+    fs: 16000
+    text_name: label
+    token_type: word
+    token_list: ${data_dir}/token_list
+
+##########################################################
+#                      MODEL SETTING                     #
+##########################################################
+model:
+  _target_: espnet3.systems.cls.src.model.ClsModel
+  # Set by `conf/training_<encoder>.yaml` from `conf/frontend/<encoder>.yaml`.
+  frontend: ${frontend}
+  # `labels` in `dataset/config.yaml`. Must match the line count of
+  # `token_list` minus its final `<unk>`.
+  num_classes: 7
+  # Vox-Profile's downstream model: three pointwise convolutions of 256
+  # filters, the mean over the valid frames and two linear layers
+  # (`PointwiseConvHead`), dropout 0.1 after the first two convolutions.
+  head_type: pointwise_conv
+  head_size: 256
+  dropout: 0.1
+  # Label smoothing of the cross-entropy (as `lsm_weight` of ESPnet2's
+  # classification model). 0 (off) by default; MULTIDATASET_SER_04_LSM sets it.
+  label_smoothing: ${oc.decode:${oc.env:MULTIDATASET_SER_04_LSM,0.0}}
+  class_weights: ${data_dir}/class_weights
+
+##########################################################
+#                  OPTIMIZATION SETTING                  #
+##########################################################
+# The peak lr is set by each `conf/training_<encoder>.yaml`.
+optimizer:
+  _target_: torch.optim.AdamW
+  # MULTIDATASET_SER_04_WEIGHT_DECAY sets it (0.01 by default).
+  weight_decay: ${oc.decode:${oc.env:MULTIDATASET_SER_04_WEIGHT_DECAY,0.01}}
+
+# The lr schedule, `lr_schedule`, comes from `conf/lr_schedule/<name>.yaml`,
+# chosen by MULTIDATASET_SER_04_LR_SCHEDULE in the `defaults` of each
+# `conf/training_<encoder>.yaml` (`tristage` by default). It is written under
+# its own key and referenced from `scheduler`: a `scheduler` block here would
+# be merged into the TEMPLATE's ConstantLR block, whose `factor` and
+# `total_iters` the schedulers do not take.
+scheduler: ${lr_schedule}
+scheduler_interval: step
+
+# The weights are chosen by ESPnet3's own validation: the five checkpoints with
+# the best validation accuracy (the accuracy over all utterances of `valid`,
+# the out-of-domain dev; its corpora are about the same size and each about
+# balanced over its classes) are kept, and ESPnet3 writes their average
+# (`valid.acc.ave_5best.pth`, the weights the results use) besides a link to
+# the best one (`valid.acc.best.pth`).
+best_model_criterion:
+  - - valid/acc
+    - 5
+    - max
+
+# Set MULTIDATASET_SER_04_SEED to train again with another seed.
+seed: ${oc.decode:${oc.env:MULTIDATASET_SER_04_SEED,0}}
+
+##########################################################
+#                   DATALOADER SETTING                   #
+##########################################################
+# Batches are per GPU: each GPU takes whole batches of its own. A training
+# batch holds up to `batch_bins` waveform samples, padding included
+# (20,160,000 is 21 minutes at 16 kHz), one update each. With HuBERT Large
+# this peaks at about 94 GB of the 141 GB of an H200; use 11,520,000 (12
+# minutes, `max_steps` 44020) on a GPU with less memory. `num_workers`
+# processes per GPU read the audio files.
+dataloader:
+  train:
+    iter_factory:
+      num_workers: 8
+      batches:
+        type: numel
+        batch_bins: 20160000
+        sort_in_batch: descending
+        sort_batch: descending
+  valid:
+    iter_factory:
+      num_workers: 8
+      batches:
+        fold_lengths: [160000]
+        sort_in_batch: descending
+        sort_batch: descending
+
+##########################################################
+#                     TRAINER SETTING                    #
+##########################################################
+# 20 epochs by default (MULTIDATASET_SER_04_EPOCHS; change
+# MULTIDATASET_SER_04_MAX_STEPS with it), validated every epoch. There is no
+# early stopping: the validation set holds whole corpora that training never
+# sees, so its accuracy can stall while the training corpora are still being
+# learned; every run follows its whole lr schedule. The number of GPUs is NUM_DEVICE (1 by default). With more than one,
+# set `strategy: ddp_find_unused_parameters_true` (HuBERT's LayerDrop leaves
+# some parameters without a gradient in a step) and recompute `max_steps`.
+trainer:
+  devices: ${num_device}
+  num_nodes: ${num_nodes}
+  strategy: auto
+  gradient_clip_val: 5.0
+  max_epochs: ${oc.decode:${oc.env:MULTIDATASET_SER_04_EPOCHS,20}}
+  # MULTIDATASET_SER_04_VAL_EVERY sets how often to validate (in epochs).
+  check_val_every_n_epoch: ${oc.decode:${oc.env:MULTIDATASET_SER_04_VAL_EVERY,1}}
+  # bf16 autocast: faster and lighter than fp32 on H100/H200-class GPUs.
+  # Set MULTIDATASET_SER_04_PRECISION=32-true to train in fp32 instead.
+  precision: ${oc.env:MULTIDATASET_SER_04_PRECISION,bf16-mixed}
+  accumulate_grad_batches: 1
+
+# Set `RESUME_CKPT=<exp_dir>/last.ckpt` to continue an interrupted run.
+fit:
+  ckpt_path: ${oc.env:RESUME_CKPT,null}

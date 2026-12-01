@@ -1,0 +1,50 @@
+##########################################################
+#                   INFERENCE SETTING                    #
+##########################################################
+# Settings shared by every encoder. Run with a per-encoder config,
+# `conf/inference_<encoder>.yaml`, which adds the frontend:
+#   python run.py --stages infer measure \
+#       --training_config conf/training_hubert_large.yaml \
+#       --inference_config conf/inference_hubert_large.yaml \
+#       --metrics_config conf/metrics.yaml
+#
+# `exp_tag` / `exp_dir` come from the training config but `data_dir` does
+# not, so it is set here with the same expression as in training.yaml.
+data_dir: ${oc.env:MULTIDATASET_SER_04_OUTPUT,./data}
+# The weights scored: `<exp_dir>/<MULTIDATASET_SER_04_WEIGHTS>.pth`, by default
+# `valid.acc.ave_5best`, the average of the five checkpoints with the best
+# validation accuracy, which ESPnet3 writes at the end of training (the
+# weights the results use); `valid.acc.best` is the best one alone. Each is
+# scored into its own directory, `inference/<weights>/` (or
+# `inference_dev/<weights>/` for the development sets), as in ESPnet2's
+# recipes.
+inference_weights: ${oc.env:MULTIDATASET_SER_04_WEIGHTS,valid.acc.ave_5best}
+inference_dir: ${exp_dir}/${inference_subdir}/${inference_weights}
+
+##########################################################
+#                    DATASET DEFINITION                  #
+##########################################################
+# The test sets come from `conf/test_sets/<name>.yaml`, chosen in the
+# `defaults` of each `conf/inference_<encoder>.yaml` by
+# MULTIDATASET_SER_04_TEST_SETS: `eval` (the default), one test set per
+# evaluation corpus, scored into `inference/<weights>/`; or `dev`, the
+# development sets (`conf/test_sets/dev.yaml`), scored into
+# `inference_dev/<weights>/`.
+
+##########################################################
+#                    MODEL AND OUTPUT                    #
+##########################################################
+# `network` must match `model` in training.yaml (without `class_weights`).
+model:
+  _target_: espnet3.systems.cls.src.inference_model.ClsInferenceModel
+  network:
+    _target_: espnet3.systems.cls.src.model.ClsModel
+    frontend: ${frontend}
+    num_classes: 7
+    head_type: pointwise_conv
+    head_size: 256
+    dropout: 0.1
+  model_file: ${exp_dir}/${inference_weights}.pth
+  token_list: ${data_dir}/token_list
+
+input_key: speech

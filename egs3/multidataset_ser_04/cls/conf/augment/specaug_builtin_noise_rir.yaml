@@ -1,0 +1,5 @@
+# The built-in time masking of HuBERT and WavLM (`specaug_builtin.yaml`)
+# together with additive noise and reverberation (`noise_rir.yaml`).
+defaults:
+  - noise_rir
+  - specaug_builtin

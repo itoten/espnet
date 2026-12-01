@@ -1,0 +1,21 @@
+# emotion2vec+ large (emotion2vec/emotion2vec_plus_large), loaded through
+# FunASR, fine-tuned whole, its convolutional feature encoder included.
+# The head reads a learned weighted sum (ESPnet's Featureizer) of the input
+# to the 8 blocks and the output of each block (9 states). Each waveform is
+# standardised on its own (ESPnet's UtteranceMVN), as in the model's
+# pre-training. No masking; LayerDrop is 0 in the released model.
+_target_: espnet3.systems.cls.src.frontend.Emotion2vecFrontend
+model_tag: emotion2vec/emotion2vec_plus_large
+hub: hf
+normalize:
+  _target_: espnet2.layers.utterance_mvn.UtteranceMVN
+  norm_means: true
+  norm_vars: true
+  eps: 3.0e-4
+multilayer_feature: true
+freeze_encoder: false
+# PyTorch's scaled_dot_product_attention in place of FunASR's explicit
+# attention (same result; the attention matrices are not kept for the
+# backward pass), and each block compiled.
+sdpa: true
+compile_blocks: true

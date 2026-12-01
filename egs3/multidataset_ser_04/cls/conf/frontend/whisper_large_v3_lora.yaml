@@ -1,0 +1,22 @@
+# Whisper-large-v3 (openai/whisper-large-v3), encoder only, adapted with LoRA:
+# the encoder is frozen and LoRA adapters (ESPnet's `create_lora_adapter`)
+# on the two feed-forward linears (fc1, fc2) of layers 17 to 31 learn with the
+# head. Rank 16 and alpha 1 (loralib's default) as in Vox-Profile's Whisper
+# models. Input and output as in `whisper_large_v3_frozen.yaml`.
+_target_: espnet3.systems.cls.src.frontend.WhisperFrontend
+whisper:
+  _target_: transformers.WhisperModel.from_pretrained
+  pretrained_model_name_or_path: openai/whisper-large-v3
+  attn_implementation: sdpa
+  # The checkpoint is stored in float16, which Transformers 5 keeps by
+  # default (`dtype: auto`); load it in float32 like the other encoders.
+  dtype: float32
+feature_extractor:
+  _target_: transformers.WhisperFeatureExtractor.from_pretrained
+  pretrained_model_name_or_path: openai/whisper-large-v3
+lora:
+  rank: 16
+  alpha: 1
+  layers: [17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31]
+  modules: [fc1, fc2]
+compile_layers: true

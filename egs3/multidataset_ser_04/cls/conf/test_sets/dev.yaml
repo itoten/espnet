@@ -1,0 +1,61 @@
+# The development sets (MULTIDATASET_SER_04_TEST_SETS=dev), scored with the
+# weights training chose (see `best_model_criterion` in `conf/training.yaml`):
+# - `valid`: the out-of-domain dev as one set, as training validates on it;
+#   its accuracy compares runs with each other;
+# - `dev_ood_<corpus>`: the same out-of-domain dev, one test set per corpus
+#   (the 5 training corpora held out whole by `validation.held_out_corpora`,
+#   never trained on);
+# - `dev_id_<corpus>`: the in-domain dev, 5 % of each of the 42 corpora that are
+#   trained on (`validation.in_domain_dev`), taken out of training.
+# Scored into `<exp_dir>/inference_dev/<weights>/`.
+inference_subdir: inference_dev
+dataset:
+  test:
+    - {name: valid,                         data_src_args: {split: valid}}
+    - {name: dev_ood_javanese_ser_2black0,  data_src_args: {split: dev_ood_javanese_ser_2black0}}
+    - {name: dev_ood_resd,                  data_src_args: {split: dev_ood_resd}}
+    - {name: dev_ood_saraiki_ser,           data_src_args: {split: dev_ood_saraiki_ser}}
+    - {name: dev_ood_thorsten,              data_src_args: {split: dev_ood_thorsten}}
+    - {name: dev_ood_uftbesd,               data_src_args: {split: dev_ood_uftbesd}}
+    - {name: dev_id_albemo,                 data_src_args: {split: dev_id_albemo}}
+    - {name: dev_id_banglaser,              data_src_args: {split: dev_id_banglaser}}
+    - {name: dev_id_banspemo,               data_src_args: {split: dev_id_banspemo}}
+    - {name: dev_id_bari_emospeech,         data_src_args: {split: dev_id_bari_emospeech}}
+    - {name: dev_id_baser,                  data_src_args: {split: dev_id_baser}}
+    - {name: dev_id_beat,                   data_src_args: {split: dev_id_beat}}
+    - {name: dev_id_berst,                  data_src_args: {split: dev_id_berst}}
+    - {name: dev_id_csemotions,             data_src_args: {split: dev_id_csemotions}}
+    - {name: dev_id_eesc,                   data_src_args: {split: dev_id_eesc}}
+    - {name: dev_id_emns,                   data_src_args: {split: dev_id_emns}}
+    - {name: dev_id_emodb,                  data_src_args: {split: dev_id_emodb}}
+    - {name: dev_id_emogator,               data_src_args: {split: dev_id_emogator}}
+    - {name: dev_id_emotional_ema,          data_src_args: {split: dev_id_emotional_ema}}
+    - {name: dev_id_emouerj,                data_src_args: {split: dev_id_emouerj}}
+    - {name: dev_id_emozionalmente,         data_src_args: {split: dev_id_emozionalmente}}
+    - {name: dev_id_eseravd,                data_src_args: {split: dev_id_eseravd}}
+    - {name: dev_id_hikia,                  data_src_args: {split: dev_id_hikia}}
+    - {name: dev_id_indianenglish,          data_src_args: {split: dev_id_indianenglish}}
+    - {name: dev_id_indowavesentiment,      data_src_args: {split: dev_id_indowavesentiment}}
+    - {name: dev_id_inesco,                 data_src_args: {split: dev_id_inesco}}
+    - {name: dev_id_jlcorpus,               data_src_args: {split: dev_id_jlcorpus}}
+    - {name: dev_id_kannada,                data_src_args: {split: dev_id_kannada}}
+    - {name: dev_id_kazemotts,              data_src_args: {split: dev_id_kazemotts}}
+    - {name: dev_id_maserc,                 data_src_args: {split: dev_id_maserc}}
+    - {name: dev_id_mav,                    data_src_args: {split: dev_id_mav}}
+    - {name: dev_id_mesd,                   data_src_args: {split: dev_id_mesd}}
+    - {name: dev_id_mess,                   data_src_args: {split: dev_id_mess}}
+    - {name: dev_id_oreau,                  data_src_args: {split: dev_id_oreau}}
+    - {name: dev_id_polishemo,              data_src_args: {split: dev_id_polishemo}}
+    - {name: dev_id_quechua,                data_src_args: {split: dev_id_quechua}}
+    - {name: dev_id_rasa,                   data_src_args: {split: dev_id_rasa}}
+    - {name: dev_id_recanvo,                data_src_args: {split: dev_id_recanvo}}
+    - {name: dev_id_santaliesc,             data_src_args: {split: dev_id_santaliesc}}
+    - {name: dev_id_ses_ed,                 data_src_args: {split: dev_id_ses_ed}}
+    - {name: dev_id_ses_sd,                 data_src_args: {split: dev_id_ses_sd}}
+    - {name: dev_id_sitb_osed,              data_src_args: {split: dev_id_sitb_osed}}
+    - {name: dev_id_subesco,                data_src_args: {split: dev_id_subesco}}
+    - {name: dev_id_talromur3,              data_src_args: {split: dev_id_talromur3}}
+    - {name: dev_id_telugu_emotion_kaggle,  data_src_args: {split: dev_id_telugu_emotion_kaggle}}
+    - {name: dev_id_ua_ser,                 data_src_args: {split: dev_id_ua_ser}}
+    - {name: dev_id_usc_emo_mri,            data_src_args: {split: dev_id_usc_emo_mri}}
+    - {name: dev_id_ysed,                   data_src_args: {split: dev_id_ysed}}
