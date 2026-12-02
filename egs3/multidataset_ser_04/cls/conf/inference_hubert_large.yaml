@@ -12,6 +12,11 @@ defaults:
   # (`hubert_large_ft` by default).
   # Must be the value the run was trained with.
   - frontend: ${oc.env:MULTIDATASET_SER_04_FRONTEND,hubert_large_ft}
+  # The augmentation the run was trained with (MULTIDATASET_SER_04_AUGMENT),
+  # so that the frontend is built as in training: HuBERT's and WavLM's time
+  # masking adds a learned mask embedding (`masked_spec_embed`) to the
+  # checkpoint. Every augmentation acts in training only.
+  - augment/${oc.env:MULTIDATASET_SER_04_AUGMENT,none}
   # The test sets: `conf/test_sets/<name>.yaml`, chosen by
   # MULTIDATASET_SER_04_TEST_SETS (`eval`, the evaluation corpora, by
   # default; `dev` for the two development sets).
