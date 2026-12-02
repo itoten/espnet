@@ -1,0 +1,37 @@
+# Part of the evaluation sets (every corpus but multidialog and dusha), for running inference on the
+# parts in parallel on separate GPUs. The three parts eval_multidialog,
+# eval_dusha and eval_rest together are `eval`, with roughly the same
+# number of utterances each; scoring them afterwards with `eval` gives the
+# same result as inferring `eval` at once.
+inference_subdir: inference
+dataset:
+  test:
+    - {name: aesdd,               data_src_args: {split: aesdd}}
+    - {name: brytserc,            data_src_args: {split: brytserc}}
+    - {name: cafe,                data_src_args: {split: cafe}}
+    - {name: cbesd,               data_src_args: {split: cbesd}}
+    - {name: cremad,              data_src_args: {split: cremad}}
+    - {name: dailytalk,           data_src_args: {split: dailytalk}}
+    - {name: dialogs_ru,          data_src_args: {split: dialogs_ru}}
+    - {name: ears,                data_src_args: {split: ears}}
+    - {name: emo_emilia,          data_src_args: {split: emo_emilia}}
+    - {name: emospeech_keywords,  data_src_args: {split: emospeech_keywords}}
+    - {name: emota,               data_src_args: {split: emota}}
+    - {name: emotiontalk,         data_src_args: {split: emotiontalk}}
+    - {name: emovdb,              data_src_args: {split: emovdb}}
+    - {name: jnv,                 data_src_args: {split: jnv}}
+    - {name: jvnv,                data_src_args: {split: jvnv}}
+    - {name: legov2,              data_src_args: {split: legov2}}
+    - {name: mcaespps,            data_src_args: {split: mcaespps}}
+    - {name: meld,                data_src_args: {split: meld}}
+    - {name: nemo,                data_src_args: {split: nemo}}
+    - {name: nonverbaltts,        data_src_args: {split: nonverbaltts}}
+    - {name: pavoque,             data_src_args: {split: pavoque}}
+    - {name: ravdess,             data_src_args: {split: ravdess}}
+    - {name: shemo,               data_src_args: {split: shemo}}
+    - {name: tess,                data_src_args: {split: tess}}
+    - {name: thaiser,             data_src_args: {split: thaiser}}
+    - {name: turevdb,             data_src_args: {split: turevdb}}
+    - {name: utemo,               data_src_args: {split: utemo}}
+    - {name: vesus,               data_src_args: {split: vesus}}
+    - {name: vivae,               data_src_args: {split: vivae}}

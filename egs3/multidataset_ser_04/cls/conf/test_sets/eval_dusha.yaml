@@ -1,0 +1,9 @@
+# Part of the evaluation sets (dusha), for running inference on the
+# parts in parallel on separate GPUs. The three parts eval_multidialog,
+# eval_dusha and eval_rest together are `eval`, with roughly the same
+# number of utterances each; scoring them afterwards with `eval` gives the
+# same result as inferring `eval` at once.
+inference_subdir: inference
+dataset:
+  test:
+    - {name: dusha,               data_src_args: {split: dusha}}
