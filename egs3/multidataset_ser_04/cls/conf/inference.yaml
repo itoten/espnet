@@ -48,3 +48,11 @@ model:
   token_list: ${data_dir}/token_list
 
 input_key: speech
+
+# One process on one GPU by default. On a node with several GPUs, set
+# MULTIDATASET_SER_04_INFER_PARALLEL=local_gpu and
+# MULTIDATASET_SER_04_INFER_WORKERS=<number of GPUs> to split each test set
+# across the GPUs (ESPnet3's shard-and-merge inference).
+parallel:
+  env: ${oc.env:MULTIDATASET_SER_04_INFER_PARALLEL,local}
+  n_workers: ${oc.decode:${oc.env:MULTIDATASET_SER_04_INFER_WORKERS,1}}
