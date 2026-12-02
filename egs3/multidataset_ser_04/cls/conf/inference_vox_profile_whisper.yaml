@@ -1,0 +1,61 @@
+##########################################################
+#                   INFERENCE SETTING                    #
+##########################################################
+# Zero-shot baseline: the Vox-Profile categorical emotion classifier
+# (Whisper Large-v3 with LoRA, https://github.com/tiantiaf0627/vox-profile-release)
+# as released, with no training on this recipe's data. Run standalone,
+# without a training config:
+#   python run.py --stages infer measure \
+#       --inference_config conf/inference_vox_profile_whisper.yaml \
+#       --metrics_config conf/metrics.yaml
+#
+# Needs the token list and evaluation manifests written by `create_dataset`,
+# `remove_long_short` and `prepare_labels` with `conf/training.yaml`.
+#
+# Trained on MSP-Podcast only, which is not one of this recipe's corpora, so
+# it is zero-shot on every evaluation corpus. The model reads at most 15 s:
+# longer utterances are scored on their first 15 s. Its weights are under
+# the OpenRAIL license and are not for commercial use.
+#
+# Kept apart from `inference.yaml`, whose `model` block (a trained `ClsModel`)
+# would be merged into this one rather than replaced.
+exp_tag: zeroshot_vox_profile_whisper
+data_dir: ${oc.env:MULTIDATASET_SER_04_OUTPUT,./data}
+
+##########################################################
+#                    DATASET DEFINITION                  #
+##########################################################
+# The test sets: `conf/test_sets/<name>.yaml`, chosen by
+# MULTIDATASET_SER_04_TEST_SETS (`eval`, the evaluation corpora, by default;
+# `dev` for the development sets), as for the trained models.
+defaults:
+  - test_sets/${oc.env:MULTIDATASET_SER_04_TEST_SETS,eval}
+  - _self_
+
+##########################################################
+#                    MODEL AND OUTPUT                    #
+##########################################################
+# The nine Vox-Profile labels are reduced to the seven classes: the
+# probabilities of the seven mapped below are renormalised, and those of
+# `Contempt` and `Other` are discarded, so the prediction is always one of
+# the seven, as for a trained model.
+model:
+  _target_: espnet3.systems.cls.src.vox_profile_inference_model.VoxProfileEmotionInferenceModel
+  model_tag: tiantiaf/whisper-large-v3-msp-podcast-emotion
+  # The model repository's commit of 2025-08-10, so that a later upload does
+  # not change the results.
+  revision: b92dab65151206a603810ec8b72eb528b9dd983c
+  token_list: ${data_dir}/token_list
+  label_map:
+    Anger: angry
+    Disgust: disgust
+    Fear: fear
+    Happiness: happy
+    Neutral: neutral
+    Sadness: sad
+    Surprise: surprise
+
+input_key: speech
+# Every utterance is padded or cut to 15 s, so batches waste no compute on
+# padding.
+batch_size: ${oc.decode:${oc.env:MULTIDATASET_SER_04_BATCH_SIZE,16}}

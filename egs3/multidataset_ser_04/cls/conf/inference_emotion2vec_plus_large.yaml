@@ -1,0 +1,56 @@
+##########################################################
+#                   INFERENCE SETTING                    #
+##########################################################
+# Zero-shot baseline: emotion2vec+ large as released, with its own
+# classification head and no training on this recipe's data. Run standalone,
+# without a training config:
+#   python run.py --stages infer measure \
+#       --inference_config conf/inference_emotion2vec_plus_large.yaml \
+#       --metrics_config conf/metrics.yaml
+#
+# Needs FunASR (`pip install funasr`) and the token list and evaluation
+# manifests written by `create_dataset`, `remove_long_short` and
+# `prepare_labels` with `conf/training.yaml`.
+#
+# Not zero-shot on every evaluation corpus: emotion2vec+ was first fine-tuned
+# on the EmoBox corpora (https://github.com/emo-box/EmoBox), which include
+# aesdd, cafe, cremad, emovdb, meld, pavoque, ravdess, shemo, tess and
+# turevdb. Report those ten apart from the other sixteen.
+#
+# Kept apart from `inference.yaml`, whose `model` block (a trained `ClsModel`)
+# would be merged into this one rather than replaced.
+exp_tag: zeroshot_emotion2vec_plus_large
+data_dir: ${oc.env:MULTIDATASET_SER_04_OUTPUT,./data}
+
+##########################################################
+#                    DATASET DEFINITION                  #
+##########################################################
+# The test sets: `conf/test_sets/<name>.yaml`, chosen by
+# MULTIDATASET_SER_04_TEST_SETS (`eval`, the evaluation corpora, by default;
+# `dev` for the development sets), as for the trained models.
+defaults:
+  - test_sets/${oc.env:MULTIDATASET_SER_04_TEST_SETS,eval}
+  - _self_
+
+##########################################################
+#                    MODEL AND OUTPUT                    #
+##########################################################
+# The nine emotion2vec+ labels are reduced to the seven classes: the
+# probabilities of the seven mapped below are renormalised, and those of
+# `other` and `<unk>` are discarded, so the prediction is always one of the
+# seven, as for a trained model.
+model:
+  _target_: espnet3.systems.cls.src.emotion2vec_inference_model.Emotion2vecInferenceModel
+  model_tag: emotion2vec/emotion2vec_plus_large
+  hub: hf
+  token_list: ${data_dir}/token_list
+  label_map:
+    angry: angry
+    disgusted: disgust
+    fearful: fear
+    happy: happy
+    neutral: neutral
+    sad: sad
+    surprised: surprise
+
+input_key: speech
