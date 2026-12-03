@@ -1,0 +1,184 @@
+##########################################################
+#                    TRAINING SETTING                    #
+##########################################################
+# multidataset_ser_05: the training set of multidataset_ser_04 plus speech
+# labeled by a teacher (pseudo labels); see `dataset/builder.py` and the
+# readme. Settings shared by every encoder; run with a per-encoder config,
+# `conf/training_<encoder>.yaml`. Run the steps as separate commands:
+#   python run.py --stages create_dataset collect_stats \
+#       --training_config conf/training_hubert_large.yaml
+#   python run.py --stages train --training_config conf/training_hubert_large.yaml
+#   python run.py --stages infer measure \
+#       --training_config conf/training_hubert_large.yaml \
+#       --inference_config conf/inference_hubert_large.yaml \
+#       --metrics_config conf/metrics.yaml
+#
+# `create_dataset` writes one data setting (MULTIDATASET_SER_05_MODE,
+# MULTIDATASET_SER_05_LABEL, MULTIDATASET_SER_05_PSEUDO; see
+# `dataset/builder.py`) into MULTIDATASET_SER_05_OUTPUT from
+# multidataset_ser_04's filtered manifests (MULTIDATASET_SER_04_OUTPUT). It
+# also writes `token_list` and `class_weights`, so `remove_long_short` and
+# `prepare_labels` are not run.
+#
+##########################################################
+#                  SYSTEM AND PATH SETTING               #
+##########################################################
+# Left empty on purpose. Without it ESPnet3 instantiates `model` through Hydra
+# instead of routing it to an ESPnet2 task.
+task:
+
+# The data setting's manifests and the stage logs are written here; one
+# directory per setting. Audio stays where it is (multidataset_ser_04's WAV
+# files, the tars of the pseudo-labeled corpus).
+data_dir: ${oc.env:MULTIDATASET_SER_05_OUTPUT,./data}
+# The shape files of `collect_stats` belong to one data setting, so they are
+# kept with it (the template keeps them in `exp/stats`, shared by every run).
+stats_dir: ${data_dir}/stats
+
+create_dataset:
+  recipe_dir: ${recipe_dir}
+
+# Workers for the stages that read many audio files (`collect_stats` reads
+# every waveform). Set
+# MULTIDATASET_SER_05_WORKERS to the number of CPU cores to use; 1 by default.
+parallel:
+  env: local
+  n_workers: ${oc.decode:${oc.env:MULTIDATASET_SER_05_WORKERS,1}}
+  allow_overwrite_lock: false
+
+##########################################################
+#                    DATASET DEFINITION                  #
+##########################################################
+# `valid` is multidataset_ser_04's: the out-of-domain dev, the corpora held
+# out whole. It is what training validates on every epoch (loss, accuracy). The
+# two development sets are scored per corpus after training instead
+# (`conf/test_sets/dev.yaml`, see the readme), as are the evaluation sets
+# (`conf/test_sets/eval.yaml`).
+dataset:
+  train:
+    - data_src_args:
+        split: train
+  valid:
+    - data_src_args:
+        split: valid
+  preprocessor:
+    _target_: espnet2.train.preprocessor.CommonPreprocessor
+    fs: 16000
+    text_name: label
+    token_type: word
+    token_list: ${data_dir}/token_list
+
+##########################################################
+#                      MODEL SETTING                     #
+##########################################################
+model:
+  _target_: espnet3.systems.cls.src.model.ClsModel
+  # Set by `conf/training_<encoder>.yaml` from `conf/frontend/<encoder>.yaml`.
+  frontend: ${frontend}
+  # `labels` in `dataset/config.yaml`. Must match the line count of
+  # `token_list` minus its final `<unk>`.
+  num_classes: 7
+  # Vox-Profile's downstream model: three pointwise convolutions of 256
+  # filters, the mean over the valid frames and two linear layers
+  # (`PointwiseConvHead`), dropout 0.1 after the first two convolutions.
+  head_type: pointwise_conv
+  head_size: 256
+  dropout: 0.1
+  # Label smoothing of the cross-entropy (as `lsm_weight` of ESPnet2's
+  # classification model). 0 (off) by default; MULTIDATASET_SER_05_LSM sets it.
+  label_smoothing: ${oc.decode:${oc.env:MULTIDATASET_SER_05_LSM,0.0}}
+  class_weights: ${data_dir}/class_weights
+  # Weights to start from (ESPnet2's `--init_param` format), e.g. a run
+  # trained on the pseudo labels only, for fine-tuning on the labeled data;
+  # MULTIDATASET_SER_05_INIT. None (the public encoder) by default.
+  init_param: ${oc.env:MULTIDATASET_SER_05_INIT,null}
+
+##########################################################
+#                  OPTIMIZATION SETTING                  #
+##########################################################
+# The peak lr is set by each `conf/training_<encoder>.yaml`.
+optimizer:
+  _target_: torch.optim.AdamW
+  # MULTIDATASET_SER_05_WEIGHT_DECAY sets it (0.01 by default).
+  weight_decay: ${oc.decode:${oc.env:MULTIDATASET_SER_05_WEIGHT_DECAY,0.01}}
+
+# The lr schedule, `lr_schedule`, comes from `conf/lr_schedule/<name>.yaml`,
+# chosen by MULTIDATASET_SER_05_LR_SCHEDULE in the `defaults` of each
+# `conf/training_<encoder>.yaml` (`tristage` by default). It is written under
+# its own key and referenced from `scheduler`: a `scheduler` block here would
+# be merged into the TEMPLATE's ConstantLR block, whose `factor` and
+# `total_iters` the schedulers do not take.
+scheduler: ${lr_schedule}
+scheduler_interval: step
+
+# The weights are chosen by ESPnet3's own validation: the five checkpoints with
+# the best validation accuracy (the accuracy over all utterances of `valid`,
+# the out-of-domain dev; its corpora are about the same size and each about
+# balanced over its classes) are kept, and ESPnet3 writes their average
+# (`valid.acc.ave_5best.pth`, the weights the results use) besides a link to
+# the best one (`valid.acc.best.pth`).
+best_model_criterion:
+  - - valid/acc
+    - 5
+    - max
+
+# Set MULTIDATASET_SER_05_SEED to train again with another seed.
+seed: ${oc.decode:${oc.env:MULTIDATASET_SER_05_SEED,0}}
+
+##########################################################
+#                   DATALOADER SETTING                   #
+##########################################################
+# Batches are per GPU: each GPU takes whole batches of its own. A training
+# batch holds up to `batch_bins` waveform samples, padding included
+# (20,160,000 is 21 minutes at 16 kHz), one update each. With HuBERT Large
+# this peaks at about 94 GB of the 141 GB of an H200; use 11,520,000 (12
+# minutes, `max_steps` 44020) on a GPU with less memory. `num_workers`
+# processes per GPU read the audio files. With more than one GPU (DDP), set
+# MULTIDATASET_SER_05_MP_CONTEXT=forkserver: workers started by `fork` inherit
+# the CUDA state and abort ("CUDA error: initialization error") when the
+# validation loader starts (see `espnet3/components/data/dataloader.py`).
+dataloader:
+  train:
+    multiprocessing_context: ${oc.env:MULTIDATASET_SER_05_MP_CONTEXT,null}
+    iter_factory:
+      num_workers: 8
+      batches:
+        type: numel
+        batch_bins: 20160000
+        sort_in_batch: descending
+        sort_batch: descending
+  valid:
+    multiprocessing_context: ${oc.env:MULTIDATASET_SER_05_MP_CONTEXT,null}
+    iter_factory:
+      num_workers: 8
+      batches:
+        fold_lengths: [160000]
+        sort_in_batch: descending
+        sort_batch: descending
+
+##########################################################
+#                     TRAINER SETTING                    #
+##########################################################
+# 20 epochs by default (MULTIDATASET_SER_05_EPOCHS; change
+# MULTIDATASET_SER_05_MAX_STEPS with it), validated every epoch. There is no
+# early stopping: the validation set holds whole corpora that training never
+# sees, so its accuracy can stall while the training corpora are still being
+# learned; every run follows its whole lr schedule. The number of GPUs is NUM_DEVICE (1 by default). With more than one,
+# set `strategy: ddp_find_unused_parameters_true` (HuBERT's LayerDrop leaves
+# some parameters without a gradient in a step) and recompute `max_steps`.
+trainer:
+  devices: ${num_device}
+  num_nodes: ${num_nodes}
+  strategy: auto
+  gradient_clip_val: 5.0
+  max_epochs: ${oc.decode:${oc.env:MULTIDATASET_SER_05_EPOCHS,20}}
+  # MULTIDATASET_SER_05_VAL_EVERY sets how often to validate (in epochs).
+  check_val_every_n_epoch: ${oc.decode:${oc.env:MULTIDATASET_SER_05_VAL_EVERY,1}}
+  # bf16 autocast: faster and lighter than fp32 on H100/H200-class GPUs.
+  # Set MULTIDATASET_SER_05_PRECISION=32-true to train in fp32 instead.
+  precision: ${oc.env:MULTIDATASET_SER_05_PRECISION,bf16-mixed}
+  accumulate_grad_batches: 1
+
+# Set `RESUME_CKPT=<exp_dir>/last.ckpt` to continue an interrupted run.
+fit:
+  ckpt_path: ${oc.env:RESUME_CKPT,null}

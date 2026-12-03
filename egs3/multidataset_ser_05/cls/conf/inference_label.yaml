@@ -1,0 +1,30 @@
+# Pseudo-label one list of unlabeled utterances with a trained model (the
+# teacher): its seven class probabilities per utterance, written as
+# `score.scp` (and the argmax as `hyp.scp`) under
+# `$MULTIDATASET_SER_05_LABEL_DIR/<shard name>/`, keyed by the row number in
+# the list. Run once per list (`local/make_candidates.py` writes the shards):
+#   MULTIDATASET_SER_05_TEACHER=<exp>/valid.acc.ave_5best.pth \
+#   MULTIDATASET_SER_05_LABEL_DIR=<dir> MULTIDATASET_SER_05_SHARD=shard000 \
+#   MULTIDATASET_SER_05_SHARD_LIST=<dir>/shards/shard000.tsv \
+#   python run.py --stages infer \
+#       --training_config conf/training_hubert_large.yaml \
+#       --inference_config conf/inference_label.yaml
+# The frontend and augmentation settings (MULTIDATASET_SER_05_FRONTEND,
+# MULTIDATASET_SER_05_AUGMENT) must be those the teacher was trained with, and
+# the class order is the teacher's `token_list` (multidataset_ser_04's).
+defaults:
+  - inference_hubert_large
+  - _self_
+
+model:
+  model_file: ${oc.env:MULTIDATASET_SER_05_TEACHER}
+  token_list: ${oc.env:MULTIDATASET_SER_04_OUTPUT}/token_list
+
+inference_dir: ${oc.env:MULTIDATASET_SER_05_LABEL_DIR}
+
+dataset:
+  test:
+    - name: ${oc.env:MULTIDATASET_SER_05_SHARD}
+      data_src_args:
+        split: candidates
+        candidates: ${oc.env:MULTIDATASET_SER_05_SHARD_LIST}

@@ -1,0 +1,10 @@
+# The time masking built into HuBERT and WavLM, in training only: the
+# checkpoints' own default (`mask_time_prob` 0.075, `mask_time_length` 10;
+# `facebook/hubert-large-ll60k` and `microsoft/wavlm-large`), which the
+# frontends turn off. Masked frames are replaced by the model's learned mask
+# embedding after the feature projection. A frozen encoder runs in evaluation
+# mode, where the masking does nothing.
+frontend:
+  encoder:
+    mask_time_prob: 0.075
+    mask_time_length: 10

@@ -1,0 +1,65 @@
+# A pre-trained encoder (HuBERT Large, WavLM Large, Whisper-large-v3 or
+# emotion2vec+ large), fine-tuned, frozen or adapted with LoRA, with
+# Vox-Profile's head. The frontend is chosen by MULTIDATASET_SER_05_FRONTEND
+# (`conf/frontend/<name>.yaml`): `hubert_large_ft` (default),
+# `hubert_large_frozen`, `wavlm_large_ft`, `wavlm_large_frozen`,
+# `whisper_large_v3_frozen`, `whisper_large_v3_lora`,
+# `emotion2vec_plus_large_ft`, `emotion2vec_plus_large_frozen`. Everything
+# not set here comes from `conf/training.yaml`.
+#
+# Defaults: no data augmentation (the models' own time masking off as well),
+# corpus up-sampling with beta 0.5 (`conf/sampler/corpus_pow050.yaml`), peak
+# lr 1e-4 with the tristage schedule, 20 epochs. Batches are never cut to
+# their shortest utterance (`max_train_crop: 0`): every utterance is trained
+# on in full.
+defaults:
+  - training
+  # The lr schedule: `conf/lr_schedule/<name>.yaml`, chosen by
+  # MULTIDATASET_SER_05_LR_SCHEDULE (`tristage` by default).
+  - lr_schedule/${oc.env:MULTIDATASET_SER_05_LR_SCHEDULE,tristage}
+  # The frontend: `conf/frontend/<name>.yaml`, chosen by
+  # MULTIDATASET_SER_05_FRONTEND (`hubert_large_ft` by default). Give the same
+  # value to `infer`.
+  - frontend: ${oc.env:MULTIDATASET_SER_05_FRONTEND,hubert_large_ft}
+  # Data augmentation: `conf/augment/<name>.yaml`, chosen by
+  # MULTIDATASET_SER_05_AUGMENT (none by default).
+  - augment/${oc.env:MULTIDATASET_SER_05_AUGMENT,none}
+  # Training sampler: `conf/sampler/<name>.yaml`, chosen by
+  # MULTIDATASET_SER_05_SAMPLER (`corpus_pow050`, corpus up-sampling with
+  # beta 0.5, by default; `numel` gives the plain length-sorted batches of
+  # `conf/training.yaml`).
+  - sampler/${oc.env:MULTIDATASET_SER_05_SAMPLER,corpus_pow050}
+  - _self_
+
+# Set MULTIDATASET_SER_05_EXP_TAG to write a run to another directory under
+# `exp/` (give the same value to `infer` and `measure`, which read it here).
+exp_tag: ${oc.env:MULTIDATASET_SER_05_EXP_TAG,train_hubert_large}
+
+# Peak lr. Set MULTIDATASET_SER_05_LR to try another value.
+optimizer:
+  lr: ${oc.decode:${oc.env:MULTIDATASET_SER_05_LR,1.0e-4}}
+
+# Fused AdamW is not used: with `gradient_clip_val` set, Lightning's mixed
+# precision plugin refuses any optimizer that unscales gradients itself, even
+# under bf16 where there is no scaler.
+
+# A batch holds `batch_bins` waveform samples (20,160,000, 21 minutes at
+# 16 kHz, by default), one update every `accumulate_grad_batches` batches.
+# WavLM Large fine-tuned does not fit 21 minutes in an H200 (Hugging Face's
+# WavLM has no SDPA attention; half of it peaks at 137 GB of the 141): give it
+# a third of the batch three times per update,
+# MULTIDATASET_SER_05_BATCH_BINS=6720000 and
+# MULTIDATASET_SER_05_ACCUM_GRAD=3, which keeps 21 minutes per update.
+# Recompute `max_steps` with them.
+dataloader:
+  train:
+    iter_factory:
+      batches:
+        batch_bins: ${oc.decode:${oc.env:MULTIDATASET_SER_05_BATCH_BINS,20160000}}
+        # At most this many utterances per batch (none by default). Whisper
+        # pads every utterance to 30 seconds, so a batch costs its number of
+        # utterances, not its audio: give the Whisper frontends a cap with
+        # MULTIDATASET_SER_05_MAX_BATCH_SIZE (and recompute `max_steps`).
+        max_batch_size: ${oc.decode:${oc.env:MULTIDATASET_SER_05_MAX_BATCH_SIZE,null}}
+trainer:
+  accumulate_grad_batches: ${oc.decode:${oc.env:MULTIDATASET_SER_05_ACCUM_GRAD,1}}

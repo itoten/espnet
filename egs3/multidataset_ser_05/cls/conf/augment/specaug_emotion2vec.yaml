@@ -1,0 +1,9 @@
+# Time masking for the fine-tuned emotion2vec+ frontend, in training only,
+# through the model's own masking (the path of fairseq's data2vec 2.0
+# fine-tuning: masked frames of the feature extractor's output are zeroed),
+# with the values used for HuBERT and WavLM (`specaug_builtin`: probability
+# 0.075, 10 frames). The frozen frontend refuses it (its encoder runs in
+# evaluation mode).
+frontend:
+  mask_time_prob: 0.075
+  mask_time_length: 10

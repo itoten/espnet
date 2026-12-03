@@ -331,3 +331,99 @@ def test_pointwise_conv_head_pools_only_the_frames_the_frontend_reports():
 def test_rejects_an_unknown_head_type():
     with pytest.raises(ValueError):
         _model(head_type="lstm")
+
+
+# Soft labels (label_prob) and init_param
+# | Test Name                                   | Description                  |
+# |---------------------------------------------|------------------------------|
+# | test_one_hot_label_prob_gives_the_label_loss | One-hot targets reproduce   |
+# |                          | the weighted, smoothed index loss exactly.      |
+# | test_soft_label_prob_changes_the_loss       | A soft target is used.       |
+# | test_soft_cross_entropy_matches_the_formula | Weighted soft CE by hand.    |
+# | test_rejects_bad_label_prob                 | Wrong shape or not a         |
+# |                          | distribution is an error.                       |
+# | test_init_param_loads_the_weights           | Weights come from the file,  |
+# |                          | the class weights stay this run's.              |
+# | test_init_param_reads_lightning_prefix      | "model." keys are stripped.  |
+# | test_init_param_rejects_a_missing_file      | Clear error.                 |
+
+
+@pytest.mark.parametrize("smoothing", [0.0, 0.1])
+def test_one_hot_label_prob_gives_the_label_loss(smoothing):
+    batch = _batch(batch_size=4)
+    batch["label"] = torch.tensor([[0], [3], [6], [3]])
+    torch.manual_seed(0)
+    model = _model(class_weights=[0.5, 1, 1, 2.0, 1, 1, 3.0], label_smoothing=smoothing)
+    model.eval()
+    expected, _, _ = model(**batch)
+    one_hot = torch.nn.functional.one_hot(batch["label"][:, 0], 7).float()
+    loss, stats, _ = model(**batch, label_prob=one_hot, label_prob_lengths=torch.full((4,), 7))
+    assert torch.isclose(loss, expected, atol=1e-6)
+    assert stats["acc"] >= 0
+
+
+def test_soft_label_prob_changes_the_loss():
+    batch = _batch(batch_size=2)
+    batch["label"] = torch.tensor([[0], [1]])
+    torch.manual_seed(0)
+    model = _model()
+    model.eval()
+    hard, _, _ = model(**batch)
+    soft = torch.full((2, 7), 1.0 / 7)
+    loss, _, _ = model(**batch, label_prob=soft)
+    assert not torch.isclose(loss, hard)
+
+
+def test_soft_cross_entropy_matches_the_formula():
+    model = _model(class_weights=[2.0, 1, 1, 1, 1, 1, 1])
+    logits = torch.randn(3, 7)
+    target = torch.softmax(torch.randn(3, 7), dim=-1)
+    weights = model.class_weights
+    log_prob = torch.log_softmax(logits, dim=-1)
+    expected = -(target * weights * log_prob).sum() / (target * weights).sum()
+    assert torch.isclose(model.soft_cross_entropy(logits, target), expected)
+
+
+@pytest.mark.parametrize(
+    "label_prob, match",
+    [
+        (torch.ones(2, 6) / 6, "must be"),
+        (torch.ones(2, 7), "distribution"),
+        (torch.tensor([[1.5, -0.5, 0, 0, 0, 0, 0]] * 2), "distribution"),
+    ],
+)
+def test_rejects_bad_label_prob(label_prob, match):
+    batch = _batch(batch_size=2)
+    with pytest.raises(ValueError, match=match):
+        _model()(**batch, label_prob=label_prob)
+
+
+def test_init_param_loads_the_weights(tmp_path):
+    torch.manual_seed(1)
+    source = _model(class_weights=[9.0] * 7)
+    path = tmp_path / "model.pth"
+    torch.save(source.state_dict(), path)
+    torch.manual_seed(2)
+    model = _model(class_weights=[1.0] * 7, init_param=str(path))
+    for name, value in source.state_dict().items():
+        if name == "class_weights":
+            assert model.class_weights.tolist() == [1.0] * 7
+        else:
+            assert torch.equal(model.state_dict()[name], value), name
+
+
+def test_init_param_reads_lightning_prefix(tmp_path):
+    torch.manual_seed(1)
+    source = _model()
+    path = tmp_path / "model.pth"
+    torch.save({f"model.{k}": v for k, v in source.state_dict().items()}, path)
+    model = _model(init_param=str(path))
+    head = "head.classifier.weight" if "head.classifier.weight" in source.state_dict() else next(
+        k for k in source.state_dict() if k.startswith("head")
+    )
+    assert torch.equal(model.state_dict()[head], source.state_dict()[head])
+
+
+def test_init_param_rejects_a_missing_file(tmp_path):
+    with pytest.raises(FileNotFoundError, match="init_param"):
+        _model(init_param=str(tmp_path / "missing.pth"))

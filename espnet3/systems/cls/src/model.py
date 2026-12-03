@@ -230,6 +230,21 @@ class ClsModel(nn.Module):
             :class:`ClassificationHead` (``head_size``, ``head_layers``), or
             ``"pointwise_conv"`` for :class:`PointwiseConvHead`, Vox-Profile's
             downstream model (``head_size`` filters).
+        init_param: Weights to start from, as ESPnet2's ``--init_param``
+            (``<file>[:<src_key>[:<dst_key>[:<exclude_keys>]]]``, read by
+            :func:`espnet2.torch_utils.load_pretrained_model.load_pretrained_model`),
+            e.g. a ``*.ave_5best.pth`` of an earlier run. A state dict whose
+            keys all carry the Lightning module's ``model.`` prefix is read
+            with ``src_key`` ``model`` when none is given. The class weights
+            are not taken from it (they belong to the new training data).
+
+    The training batch may carry ``label_prob``, a ``(B, num_classes)``
+    distribution over the classes per utterance (soft labels, e.g. a teacher's
+    probabilities). The loss is then the cross-entropy against it, as
+    ESPnet2's classification model computes it against its (mixup) one-hot
+    targets, weighted by ``class_weights`` and normalised by the summed weight
+    of each target, so a one-hot ``label_prob`` gives exactly the loss of the
+    matching ``label``.
 
     Examples:
         Selected from a recipe's ``conf/training.yaml``:
@@ -257,6 +272,7 @@ class ClsModel(nn.Module):
         class_weights: Optional[Union[str, Path, Sequence[float]]] = None,
         label_smoothing: float = 0.0,
         head_type: str = "asp",
+        init_param: Optional[str] = None,
     ) -> None:
         """Assemble the frontend, the pooling layer and the head."""
         super().__init__()
@@ -315,6 +331,30 @@ class ClsModel(nn.Module):
                 )
             self.register_buffer("class_weights", weights)
 
+        if init_param:
+            self._load_init_param(str(init_param))
+
+    def _load_init_param(self, init_param: str) -> None:
+        """Load starting weights through ESPnet2's ``load_pretrained_model``."""
+        from espnet2.torch_utils.load_pretrained_model import load_pretrained_model
+        from espnet2.torch_utils.safe_torch_load import safe_torch_load
+
+        parts = init_param.split(":")
+        path = parts[0]
+        if not Path(path).is_file():
+            raise FileNotFoundError(f"init_param: no such file: {path}")
+        if len(parts) == 1:
+            state = safe_torch_load(path, map_location="cpu")
+            state = state.get("state_dict", state)
+            src_key = (
+                "model" if state and all(k.startswith("model.") for k in state) else ""
+            )
+            del state
+            # Keep this run's class weights: they come from its own data.
+            init_param = f"{path}:{src_key}::class_weights"
+        load_pretrained_model(init_param, self, ignore_init_mismatch=False)
+        logger.info("Initialised ClsModel from %s", init_param)
+
     def compute_logits(
         self, speech: torch.Tensor, speech_lengths: torch.Tensor
     ) -> torch.Tensor:
@@ -355,7 +395,9 @@ class ClsModel(nn.Module):
             label: Class indices of shape ``(B, 1)``.
             label_lengths: Label count per utterance, shape ``(B,)``. Every
                 entry must be 1, since the model is single-label.
-            **kwargs: Unused extra batch entries.
+            **kwargs: Extra batch entries. ``label_prob`` (``(B, num_classes)``,
+                with ``label_prob_lengths``) replaces ``label`` as the target
+                of the loss and the accuracy (soft labels); the rest is unused.
 
         Returns:
             tuple: ``(loss, stats, weight)`` as ESPnet3's trainer expects.
@@ -385,13 +427,81 @@ class ClsModel(nn.Module):
             )
 
         logits = self.compute_logits(speech, speech_lengths)
-        loss = F.cross_entropy(
-            logits, target, weight=self.class_weights, label_smoothing=self.label_smoothing
-        )
+        label_prob = kwargs.get("label_prob")
+        if label_prob is None:
+            loss = F.cross_entropy(
+                logits,
+                target,
+                weight=self.class_weights,
+                label_smoothing=self.label_smoothing,
+            )
+        else:
+            label_prob = self._check_label_prob(label_prob, logits)
+            loss = self.soft_cross_entropy(logits, label_prob)
+            target = label_prob.argmax(dim=-1)
         accuracy = (logits.argmax(dim=-1) == target).float().mean()
         stats = {"loss": loss.detach(), "acc": accuracy.detach()}
         weight = torch.tensor(speech.size(0), dtype=loss.dtype, device=loss.device)
         return loss, stats, weight
+
+    def _check_label_prob(
+        self, label_prob: torch.Tensor, logits: torch.Tensor
+    ) -> torch.Tensor:
+        """Return ``label_prob`` as ``(B, num_classes)`` floats, or raise."""
+        if label_prob.dim() == 3 and label_prob.size(-1) == 1:
+            label_prob = label_prob.squeeze(-1)
+        if label_prob.shape != logits.shape:
+            raise ValueError(
+                f"label_prob must be (B, {self.num_classes}), got shape "
+                f"{tuple(label_prob.shape)}"
+            )
+        label_prob = label_prob.to(dtype=torch.float32, device=logits.device)
+        if bool((label_prob < 0).any()) or not torch.allclose(
+            label_prob.sum(dim=-1),
+            torch.ones(label_prob.size(0), device=label_prob.device),
+            atol=1.0e-3,
+        ):
+            raise ValueError(
+                "label_prob must hold one probability distribution per utterance "
+                "(non-negative, summing to 1)"
+            )
+        return label_prob
+
+    def soft_cross_entropy(
+        self, logits: torch.Tensor, label_prob: torch.Tensor
+    ) -> torch.Tensor:
+        """Cross-entropy against class distributions, weighted as with labels.
+
+        With weights ``w`` (``class_weights``, or ones) and the targets ``q``
+        smoothed as ``F.cross_entropy`` smooths (``(1 - e) q + e / C``), the
+        loss is ``sum_i sum_c w_c q_ic (-log p_ic) / sum_i sum_c w_c y_ic``,
+        ``y`` the unsmoothed targets. For one-hot targets this equals
+        ``F.cross_entropy(logits, index, weight=w, label_smoothing=e)``.
+
+        Args:
+            logits: ``(B, C)`` logits.
+            label_prob: ``(B, C)`` target distributions.
+
+        Returns:
+            torch.Tensor: The scalar loss.
+
+        Examples:
+            >>> model.soft_cross_entropy(torch.zeros(1, 7), torch.eye(7)[:1])
+            tensor(1.9459)
+        """
+        log_prob = F.log_softmax(logits.float(), dim=-1)
+        num_classes = logits.size(-1)
+        smoothed = (
+            1.0 - self.label_smoothing
+        ) * label_prob + self.label_smoothing / num_classes
+        weights = (
+            self.class_weights.to(log_prob)
+            if self.class_weights is not None
+            else torch.ones(num_classes, device=log_prob.device)
+        )
+        numerator = -(smoothed * weights * log_prob).sum()
+        denominator = (label_prob * weights).sum()
+        return numerator / denominator
 
     def collect_feats(
         self,
