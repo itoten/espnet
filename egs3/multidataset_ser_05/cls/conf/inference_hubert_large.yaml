@@ -30,5 +30,12 @@ runner:
   read_workers: 16
 
 model:
-  max_batch_samples: 11520000
-  autocast: null
+  # MULTIDATASET_SER_05_INFER_MAX_SAMPLES sets it. Whisper pads every
+  # utterance to 30 seconds, so its cost follows the number of utterances,
+  # not their audio; with all hidden states kept (`multilayer_feature`,
+  # `stack_layers`) give it a much smaller bound, such as 960000 (a minute of
+  # audio: 30 utterances of 2 seconds).
+  max_batch_samples: ${oc.decode:${oc.env:MULTIDATASET_SER_05_INFER_MAX_SAMPLES,11520000}}
+  # null (fp32) by default; MULTIDATASET_SER_05_AUTOCAST=bf16 runs the network
+  # under bf16 autocast (faster on large inputs).
+  autocast: ${oc.env:MULTIDATASET_SER_05_AUTOCAST,null}

@@ -81,7 +81,12 @@ model:
   # Vox-Profile's downstream model: three pointwise convolutions of 256
   # filters, the mean over the valid frames and two linear layers
   # (`PointwiseConvHead`), dropout 0.1 after the first two convolutions.
-  head_type: pointwise_conv
+  # MULTIDATASET_SER_05_HEAD=mfa replaces it with the multi-layer feature
+  # aggregation head (`MultiLayerFeatureHead`: one adapter of
+  # `mfa_adapter_size` per hidden state, ESPnet's ChnAttnStatPooling),
+  # with a `*_mfa` frontend, which stacks the hidden states.
+  head_type: ${oc.env:MULTIDATASET_SER_05_HEAD,pointwise_conv}
+  mfa_adapter_size: 128
   head_size: 256
   dropout: 0.1
   # Label smoothing of the cross-entropy (as `lsm_weight` of ESPnet2's
@@ -170,7 +175,16 @@ trainer:
   devices: ${num_device}
   num_nodes: ${num_nodes}
   strategy: auto
-  gradient_clip_val: 5.0
+  # Gradient-norm clipping: 5.0 by default (ESPnet2's default, kept from
+  # multidataset_ser_04); MULTIDATASET_SER_05_GRAD_CLIP sets it (1.0 for the
+  # seed-model runs of ser05, as ESPnet3's cls template and ESPnet2's
+  # Whisper recipes).
+  gradient_clip_val: ${oc.decode:${oc.env:MULTIDATASET_SER_05_GRAD_CLIP,5.0}}
+  # The gradient norm of every update before clipping (`train/grad_norm`) and
+  # whether clipping changed it (`train/grad_clipped`), as ESPnet2's trainer
+  # logs `grad_norm`.
+  callbacks:
+    - _target_: espnet3.components.callbacks.grad_norm.GradNormLogger
   max_epochs: ${oc.decode:${oc.env:MULTIDATASET_SER_05_EPOCHS,20}}
   # MULTIDATASET_SER_05_VAL_EVERY sets how often to validate (in epochs).
   check_val_every_n_epoch: ${oc.decode:${oc.env:MULTIDATASET_SER_05_VAL_EVERY,1}}

@@ -1,0 +1,22 @@
+# Whisper-large-v3 (openai/whisper-large-v3), encoder only, fine-tuned whole
+# with the head: the transformer layers and the two convolutions in front of
+# them (as the HuBERT fine-tuning trains its convolutional feature encoder);
+# the positional embeddings are fixed sinusoids and stay frozen. The head
+# reads the weighted sum of all hidden states, as in
+# `whisper_large_v3_frozen_ws.yaml`. ser05 starts it from a trained
+# `whisper_large_v3_frozen_ws` model (LP-FT, `MULTIDATASET_SER_05_INIT`).
+_target_: espnet3.systems.cls.src.frontend.WhisperFrontend
+whisper:
+  _target_: transformers.WhisperModel.from_pretrained
+  pretrained_model_name_or_path: openai/whisper-large-v3
+  attn_implementation: sdpa
+  # The checkpoint is stored in float16, which Transformers 5 keeps by
+  # default (`dtype: auto`); load it in float32 like the other encoders.
+  dtype: float32
+feature_extractor:
+  _target_: transformers.WhisperFeatureExtractor.from_pretrained
+  pretrained_model_name_or_path: openai/whisper-large-v3
+freeze_encoder: false
+freeze_subsampling: false
+multilayer_feature: true
+compile_layers: true

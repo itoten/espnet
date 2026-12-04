@@ -1042,3 +1042,145 @@ def test_emotion2vec_time_mask_refuses_a_frozen_encoder(tiny_emotion2vec):
 def test_emotion2vec_time_mask_rejects_a_bad_probability(tiny_emotion2vec):
     with pytest.raises(ValueError, match="mask_time_prob"):
         tiny_emotion2vec(mask_time_prob=1.5)
+
+
+def _features(frontend, speech, lengths):
+    extractor = frontend.feature_extractor
+    from espnet3.systems.cls.src.frontend import _split_batch
+
+    return extractor(
+        _split_batch(speech, lengths), sampling_rate=16000, return_tensors="pt"
+    )["input_features"]
+
+
+def test_whisper_hidden_states_are_each_layer_then_the_normalised_output():
+    # What the weighted sum reads (Transformers 5): the input to the first
+    # layer, the outputs of the other layers, and last the encoder's output
+    # after its final layer normalisation (a non-trivial affine in that
+    # normalisation tells it from the last layer's raw output).
+    frontend = WhisperFrontend(
+        _tiny_whisper(layers=3), WhisperFeatureExtractor(), multilayer_feature=True
+    ).eval()
+    encoder = frontend.encoder
+    with torch.no_grad():
+        encoder.layer_norm.weight.fill_(2.0)
+        encoder.layer_norm.bias.fill_(0.5)
+    seen = {}
+    hooks = [
+        layer.register_forward_hook(
+            lambda m, args, kwargs, out, i=i: seen.update({("in", i): args[0], ("out", i): out[0] if isinstance(out, tuple) else out}),
+            with_kwargs=True,
+        )
+        for i, layer in enumerate(encoder.layers)
+    ]
+    speech, lengths = _speech([16000, 8000])
+    out = encoder(_features(frontend, speech, lengths), output_hidden_states=True)
+    for h in hooks:
+        h.remove()
+
+    states = out.hidden_states
+    assert len(states) == 4
+    assert torch.allclose(states[0], seen[("in", 0)])
+    assert torch.allclose(states[1], seen[("out", 0)])
+    assert torch.allclose(states[2], seen[("out", 1)])
+    assert not torch.allclose(seen[("out", 2)], out.last_hidden_state, atol=1e-3)
+    assert torch.allclose(states[3], out.last_hidden_state)
+
+
+@pytest.mark.parametrize("pick", [0, 3])
+def test_whisper_multilayer_feature_weights_every_layer(pick):
+    frontend = WhisperFrontend(
+        _tiny_whisper(layers=3), WhisperFeatureExtractor(), multilayer_feature=True
+    ).eval()
+    assert frontend.featurizer.weights.numel() == 4
+    speech, lengths = _speech([16000, 8000])
+    out = frontend.encoder(_features(frontend, speech, lengths), output_hidden_states=True)
+    with torch.no_grad():
+        frontend.featurizer.weights.fill_(-1e4)
+        frontend.featurizer.weights[pick] = 0.0
+
+    frames, _ = frontend(speech, lengths)
+
+    expected = out.last_hidden_state if pick == 3 else out.hidden_states[0]
+    assert torch.allclose(frames, expected, atol=1e-5)
+
+
+def test_whisper_multilayer_feature_learns_with_a_frozen_encoder():
+    frontend = WhisperFrontend(
+        _tiny_whisper(), WhisperFeatureExtractor(), freeze_encoder=True,
+        multilayer_feature=True,
+    )
+    frontend.train()
+
+    frames, _ = frontend(*_speech([16000, 8000]))
+    frames.sum().backward()
+
+    assert frontend.featurizer.weights.grad is not None
+    assert all(p.grad is None for p in frontend.encoder.parameters())
+
+
+def test_whisper_default_reads_only_the_last_layer():
+    frontend = WhisperFrontend(_tiny_whisper(), WhisperFeatureExtractor()).eval()
+    speech, lengths = _speech([16000, 8000])
+
+    frames, _ = frontend(speech, lengths)
+
+    assert frontend.featurizer is None
+    assert torch.allclose(
+        frames, frontend.encoder(_features(frontend, speech, lengths)).last_hidden_state
+    )
+
+
+def test_whisper_stack_layers_gives_every_state_in_order():
+    frontend = WhisperFrontend(
+        _tiny_whisper(layers=3), WhisperFeatureExtractor(), stack_layers=True
+    ).eval()
+    speech, lengths = _speech([16000, 8000])
+    out = frontend.encoder(_features(frontend, speech, lengths), output_hidden_states=True)
+
+    frames, frame_lengths = frontend(speech, lengths)
+
+    assert frontend.featurizer is None
+    assert frontend.output_layers() == 4
+    assert frames.shape == (2, 1500, 4, 16)
+    assert torch.allclose(frames[:, :, 0], out.hidden_states[0], atol=1e-5)
+    assert torch.allclose(frames[:, :, 2], out.hidden_states[2], atol=1e-5)
+    assert torch.allclose(frames[:, :, 3], out.last_hidden_state, atol=1e-5)
+    assert frame_lengths.tolist() == [50, 25]
+
+
+def test_whisper_stack_layers_and_weighted_sum_are_exclusive():
+    with pytest.raises(ValueError, match="not both"):
+        WhisperFrontend(
+            _tiny_whisper(), WhisperFeatureExtractor(),
+            multilayer_feature=True, stack_layers=True,
+        )
+
+
+def test_whisper_output_layers_is_one_without_stacking():
+    frontend = WhisperFrontend(
+        _tiny_whisper(), WhisperFeatureExtractor(), multilayer_feature=True
+    )
+    assert frontend.output_layers() == 1
+
+
+def test_wav2vec2_stack_layers_gives_every_state_with_the_normalised_last():
+    frontend = Wav2Vec2Frontend(
+        _tiny_hubert(layers=2), stack_layers=True, last_state_after_norm=True
+    ).eval()
+    speech, lengths = _speech([3200, 1600], total=3200)
+    mask = (torch.arange(3200)[None, :] < lengths[:, None]).long()
+    out = frontend.encoder(speech, attention_mask=mask, output_hidden_states=True)
+
+    frames, frame_lengths = frontend(speech, lengths)
+
+    assert frontend.output_layers() == 3
+    assert frames.shape == (2, 9, 3, HIDDEN)
+    assert torch.allclose(frames[:, :, 0], out.hidden_states[0], atol=1e-5)
+    assert torch.allclose(frames[:, :, 2], out.last_hidden_state, atol=1e-5)
+    assert frame_lengths.tolist() == [9, 4]
+
+
+def test_wav2vec2_stack_layers_and_weighted_sum_are_exclusive():
+    with pytest.raises(ValueError, match="not both"):
+        Wav2Vec2Frontend(_tiny_hubert(), multilayer_feature=True, stack_layers=True)

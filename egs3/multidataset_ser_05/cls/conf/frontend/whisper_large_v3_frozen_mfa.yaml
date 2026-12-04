@@ -1,0 +1,19 @@
+# Whisper-large-v3 (openai/whisper-large-v3), encoder only, frozen, for the
+# MFA head (`MULTIDATASET_SER_05_HEAD=mfa`): the frontend hands the head all
+# 33 hidden states stacked (`stack_layers`; the same states, in the same
+# order, as the weighted sum of `whisper_large_v3_frozen_ws.yaml`), and the
+# head adapts each layer apart. Otherwise as `whisper_large_v3_frozen_ws.yaml`.
+_target_: espnet3.systems.cls.src.frontend.WhisperFrontend
+whisper:
+  _target_: transformers.WhisperModel.from_pretrained
+  pretrained_model_name_or_path: openai/whisper-large-v3
+  attn_implementation: sdpa
+  # The checkpoint is stored in float16, which Transformers 5 keeps by
+  # default (`dtype: auto`); load it in float32 like the other encoders.
+  dtype: float32
+feature_extractor:
+  _target_: transformers.WhisperFeatureExtractor.from_pretrained
+  pretrained_model_name_or_path: openai/whisper-large-v3
+freeze_encoder: true
+stack_layers: true
+compile_layers: true

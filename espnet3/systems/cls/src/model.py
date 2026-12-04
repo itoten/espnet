@@ -13,7 +13,13 @@ from torch import nn
 
 from espnet3.systems.cls.src.pooling import AttentiveStatisticsPooling
 
-__all__ = ["ClassificationHead", "PointwiseConvHead", "WaveformNormalize", "ClsModel"]
+__all__ = [
+    "ClassificationHead",
+    "PointwiseConvHead",
+    "MultiLayerFeatureHead",
+    "WaveformNormalize",
+    "ClsModel",
+]
 
 logger = logging.getLogger(__name__)
 
@@ -203,6 +209,84 @@ class PointwiseConvHead(nn.Module):
         return self.classifier(self.pooling(hidden, lengths))
 
 
+class MultiLayerFeatureHead(nn.Module):
+    """Per-layer adapters, concatenation and channel-attentive pooling (MFA).
+
+    Multi-layer feature aggregation as Li et al. (2025, w2v-BERT 2.0 for
+    speaker verification, arXiv:2510.04213) build it: each hidden state of
+    the encoder goes through its own small adapter,
+    ``Linear(D, A) -> LayerNorm -> ReLU -> Linear(A, A)``,
+    the adapted states are concatenated along the channels (``L * A``), and
+    ESPnet's channel-attentive statistics pooling
+    (``espnet2.spk.pooling.chn_attn_stat_pooling.ChnAttnStatPooling``, from
+    ECAPA-TDNN) reduces them to one vector per utterance (weighted mean and
+    deviation, ``2 * L * A``), which a linear layer maps to the classes.
+
+    ESPnet has the pooling but not the per-layer adapters nor their
+    concatenation (its ``Featureizer`` sums the layers with scalar weights,
+    ``espnet2.spk`` projectors read one sequence), so only those are written
+    here.
+
+    Args:
+        input_size: Width of one hidden state (``D``).
+        num_layers: Number of hidden states per frame (``L``).
+        num_classes: Number of classes.
+        adapter_size: Width of each adapter's output (``A``).
+
+    Examples:
+        >>> head = MultiLayerFeatureHead(1024, 25, 7)
+        >>> head(torch.randn(2, 50, 25, 1024), torch.tensor([50, 30])).shape
+        torch.Size([2, 7])
+    """
+
+    def __init__(
+        self,
+        input_size: int,
+        num_layers: int,
+        num_classes: int,
+        adapter_size: int = 128,
+    ) -> None:
+        """Build the adapters, the pooling and the classifier."""
+        from espnet2.spk.pooling.chn_attn_stat_pooling import ChnAttnStatPooling
+
+        super().__init__()
+        self.num_layers = int(num_layers)
+        self.adapters = nn.ModuleList(
+            nn.Sequential(
+                nn.Linear(input_size, adapter_size),
+                nn.LayerNorm(adapter_size),
+                nn.ReLU(),
+                nn.Linear(adapter_size, adapter_size),
+            )
+            for _ in range(self.num_layers)
+        )
+        self.pooling = ChnAttnStatPooling(self.num_layers * adapter_size)
+        self.classifier = nn.Linear(self.pooling.output_size(), num_classes)
+
+    def forward(self, frames: torch.Tensor, lengths: torch.Tensor) -> torch.Tensor:
+        """Map stacked hidden states to logits.
+
+        Args:
+            frames: Hidden states of shape ``(B, T, L, D)``.
+            lengths: Valid frame count per sequence, shape ``(B,)``.
+
+        Returns:
+            torch.Tensor: Logits of shape ``(B, num_classes)``.
+        """
+        if frames.dim() != 4 or frames.size(2) != self.num_layers:
+            raise ValueError(
+                f"expected frames of shape (B, T, {self.num_layers}, D), "
+                f"got {tuple(frames.shape)}"
+            )
+        adapted = torch.cat(
+            [adapter(frames[:, :, i]) for i, adapter in enumerate(self.adapters)],
+            dim=-1,
+        )
+        # ChnAttnStatPooling takes (B, channels, T).
+        pooled = self.pooling(adapted.transpose(1, 2), lengths)
+        return self.classifier(pooled)
+
+
 class ClsModel(nn.Module):
     """Single-label utterance classifier over a pre-trained speech encoder.
 
@@ -229,7 +313,12 @@ class ClsModel(nn.Module):
         head_type: ``"asp"`` for attentive statistics pooling followed by
             :class:`ClassificationHead` (``head_size``, ``head_layers``), or
             ``"pointwise_conv"`` for :class:`PointwiseConvHead`, Vox-Profile's
-            downstream model (``head_size`` filters).
+            downstream model (``head_size`` filters), or ``"mfa"`` for
+            :class:`MultiLayerFeatureHead` over every hidden state (the
+            frontend's ``stack_layers``; ``mfa_adapter_size`` per layer,
+            ``head_size``, ``head_layers`` and ``dropout`` unused).
+        mfa_adapter_size: Width of each layer's adapter with ``head_type``
+            ``"mfa"``.
         init_param: Weights to start from, as ESPnet2's ``--init_param``
             (``<file>[:<src_key>[:<dst_key>[:<exclude_keys>]]]``, read by
             :func:`espnet2.torch_utils.load_pretrained_model.load_pretrained_model`),
@@ -273,6 +362,7 @@ class ClsModel(nn.Module):
         label_smoothing: float = 0.0,
         head_type: str = "asp",
         init_param: Optional[str] = None,
+        mfa_adapter_size: int = 128,
     ) -> None:
         """Assemble the frontend, the pooling layer and the head."""
         super().__init__()
@@ -303,9 +393,23 @@ class ClsModel(nn.Module):
                 hidden_size=head_size,
                 dropout=dropout,
             )
+        elif self.head_type == "mfa":
+            layers = int(getattr(frontend, "output_layers", lambda: 1)())
+            if layers < 2:
+                raise ValueError(
+                    "head_type 'mfa' needs a frontend with stack_layers."
+                )
+            self.pooling = None
+            self.head = MultiLayerFeatureHead(
+                int(frontend.output_size()),
+                layers,
+                self.num_classes,
+                adapter_size=mfa_adapter_size,
+            )
         else:
             raise ValueError(
-                f"head_type must be 'asp' or 'pointwise_conv', got {head_type!r}"
+                "head_type must be 'asp', 'pointwise_conv' or 'mfa', "
+                f"got {head_type!r}"
             )
 
         # `from_pretrained` hands back a model in eval mode, and Lightning does

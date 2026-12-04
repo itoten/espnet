@@ -1,0 +1,28 @@
+# HuBERT Large for the MFA head (`MULTIDATASET_SER_05_HEAD=mfa`): all 25
+# hidden states go to the head stacked (`stack_layers`; the same states, the
+# last after the final layer normalisation, as the weighted sum of
+# `hubert_large_frozen.yaml`), and the head adapts each layer apart.
+# Otherwise as `hubert_large_frozen.yaml`.
+_target_: espnet3.systems.cls.src.frontend.Wav2Vec2Frontend
+encoder:
+  _target_: transformers.AutoModel.from_pretrained
+  pretrained_model_name_or_path: facebook/hubert-large-ll60k
+  # Always load the weights in float32 (Transformers 5 otherwise follows
+  # the checkpoint's dtype).
+  dtype: float32
+  attn_implementation: sdpa
+  layerdrop: 0.0
+  mask_time_prob: 0.0
+normalize:
+  _target_: espnet2.layers.utterance_mvn.UtteranceMVN
+  norm_means: true
+  norm_vars: true
+  # Floor on the deviation, about that of Hugging Face's feature extractor
+  # (sqrt of its 1e-7 on the variance).
+  eps: 3.0e-4
+stack_layers: true
+last_state_after_norm: true
+freeze_encoder: true
+compile_layers: true
+compile_feature_encoder: true
+max_train_crop: 0.0

@@ -6,6 +6,13 @@
 # `whisper_large_v3_frozen`, `whisper_large_v3_lora`,
 # `emotion2vec_plus_large_ft`, `emotion2vec_plus_large_frozen`. Everything
 # not set here comes from `conf/training.yaml`.
+# Whisper-large-v3 reading the weighted sum of all its layers:
+# `whisper_large_v3_frozen_ws` (frozen) and `whisper_large_v3_full_ws` (fine-
+# tuned whole). For the multi-layer feature aggregation head
+# (MULTIDATASET_SER_05_HEAD=mfa), the `*_mfa` frontends hand every layer to
+# the head: `whisper_large_v3_frozen_mfa`, `whisper_large_v3_full_mfa`,
+# `hubert_large_frozen_mfa`, `hubert_large_ft_mfa`. To fine-tune from a
+# trained frozen model (LP-FT), give its weights in MULTIDATASET_SER_05_INIT.
 #
 # Defaults: no data augmentation (the models' own time masking off as well),
 # corpus up-sampling with beta 0.5 (`conf/sampler/corpus_pow050.yaml`), peak

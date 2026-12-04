@@ -41,7 +41,8 @@ model:
     _target_: espnet3.systems.cls.src.model.ClsModel
     frontend: ${frontend}
     num_classes: 7
-    head_type: pointwise_conv
+    head_type: ${oc.env:MULTIDATASET_SER_05_HEAD,pointwise_conv}
+    mfa_adapter_size: 128
     head_size: 256
     dropout: 0.1
   model_file: ${exp_dir}/${inference_weights}.pth

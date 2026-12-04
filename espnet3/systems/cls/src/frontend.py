@@ -102,7 +102,13 @@ class Wav2Vec2Frontend(AbsFrontend):
             states come from the layers alone, which leaves the final layer
             normalisation unused. Only for the encoders that normalise after
             their last layer (``do_stable_layer_norm``, such as HuBERT Large
-            and WavLM Large).
+            and WavLM Large). It applies to ``stack_layers`` alike.
+        stack_layers: Whether to give the classifier every hidden state,
+            stacked as ``(B, T, L, D)`` (the same states, in the same order,
+            that ``multilayer_feature`` weights), instead of one sequence of
+            frames. For heads that read each layer apart, such as
+            ``MultiLayerFeatureHead`` (``head_type: mfa``). Not combined with
+            ``multilayer_feature``.
         max_train_crop: In training, cut every waveform of a batch to the
             shortest one when that removes at most this fraction of the
             padded length (``0`` never cuts). A batch without padding needs
@@ -134,6 +140,7 @@ class Wav2Vec2Frontend(AbsFrontend):
         multilayer_feature: bool = False,
         freeze_encoder: bool = False,
         last_state_after_norm: bool = False,
+        stack_layers: bool = False,
     ) -> None:
         """Keep the encoder, optionally freeze its front and compile it."""
         super().__init__()
@@ -142,8 +149,19 @@ class Wav2Vec2Frontend(AbsFrontend):
         self.max_train_crop = float(max_train_crop)
         self.freeze_encoder = bool(freeze_encoder)
         self.last_state_after_norm = bool(last_state_after_norm)
-        if self.last_state_after_norm and not multilayer_feature:
-            raise ValueError("last_state_after_norm needs multilayer_feature.")
+        if multilayer_feature and stack_layers:
+            raise ValueError("Set multilayer_feature or stack_layers, not both.")
+        self.stack_layers = bool(stack_layers)
+        # hidden_states: the convolutional front, then each layer.
+        self.num_states = (
+            int(encoder.config.num_hidden_layers) + 1
+            if multilayer_feature or stack_layers
+            else 1
+        )
+        if self.last_state_after_norm and not (multilayer_feature or stack_layers):
+            raise ValueError(
+                "last_state_after_norm needs multilayer_feature or stack_layers."
+            )
         if self.last_state_after_norm and not getattr(
             encoder.config, "do_stable_layer_norm", False
         ):
@@ -158,8 +176,7 @@ class Wav2Vec2Frontend(AbsFrontend):
         if multilayer_feature:
             from espnet2.asr.frontend.espnet_ssl import Featureizer
 
-            # hidden_states: the convolutional front, then each layer.
-            self.featurizer = Featureizer(encoder.config.num_hidden_layers + 1)
+            self.featurizer = Featureizer(self.num_states)
         if freeze_subsampling:
             # HubertModel has no freeze_feature_encoder(); this is what that
             # method calls in the models that have it.
@@ -179,6 +196,10 @@ class Wav2Vec2Frontend(AbsFrontend):
     def output_size(self) -> int:
         """Return the width of one output frame."""
         return int(self.encoder.config.hidden_size)
+
+    def output_layers(self) -> int:
+        """Return the number of stacked states per frame (1 when not stacked)."""
+        return self.num_states if self.stack_layers else 1
 
     def train(self, mode: bool = True) -> "Wav2Vec2Frontend":
         """Set the training mode, keeping a frozen encoder in evaluation mode."""
@@ -228,23 +249,25 @@ class Wav2Vec2Frontend(AbsFrontend):
         with torch.set_grad_enabled(
             torch.is_grad_enabled() and not self.freeze_encoder
         ):
-            if self.featurizer is not None:
+            if self.featurizer is not None or self.stack_layers:
                 out = self.encoder(
                     speech, attention_mask=mask, output_hidden_states=True
                 )
             else:
                 out = self.encoder(speech, attention_mask=mask)
-        if self.featurizer is not None:
+        if self.featurizer is not None or self.stack_layers:
             states = list(out.hidden_states)
             if self.last_state_after_norm:
                 states[-1] = out.last_hidden_state
             # Featureizer would silently drop extra states.
-            if len(states) != self.featurizer.weights.numel():
+            if len(states) != self.num_states:
                 raise RuntimeError(
-                    f"expected {self.featurizer.weights.numel()} hidden states, "
-                    f"got {len(states)}"
+                    f"expected {self.num_states} hidden states, got {len(states)}"
                 )
-            frames = self.featurizer(states)
+            if self.stack_layers:
+                frames = torch.stack(states, dim=2)
+            else:
+                frames = self.featurizer(states)
         else:
             frames = out.last_hidden_state
         # The encoder owns its convolutional strides, so it is the only thing
@@ -349,6 +372,19 @@ class WhisperFrontend(AbsFrontend):
             ``merge_weights`` off), so a checkpoint always holds the
             pre-trained weights and the adapters apart, in training and in
             evaluation mode alike.
+        multilayer_feature: Whether to give the classifier a learned weighted
+            sum of all hidden states (ESPnet's ``Featureizer``, as in
+            ``Wav2Vec2Frontend``) instead of the last layer's output: the
+            input to the first transformer layer, then the output of each
+            layer, the last one after the encoder's final layer normalisation
+            (the encoder's ``last_hidden_state``). Vox-Profile reads Whisper
+            this way. The weights learn even when the encoder is frozen.
+        stack_layers: Whether to give the classifier every hidden state,
+            stacked as ``(B, T, L, D)`` (the same states, in the same order,
+            that ``multilayer_feature`` weights), instead of one sequence of
+            frames. For heads that read each layer apart, such as
+            ``MultiLayerFeatureHead`` (``head_type: mfa``). Not combined with
+            ``multilayer_feature``.
         specaug: Optional SpecAugment module (``espnet2.asr.specaug.specaug.
             SpecAug``), applied in training only to the log-mel features
             before the encoder, as ESPnet2's ``OpenAIWhisperEncoder`` applies
@@ -381,6 +417,8 @@ class WhisperFrontend(AbsFrontend):
         lora: Optional[dict] = None,
         compile_layers: bool = False,
         specaug: Optional[nn.Module] = None,
+        multilayer_feature: bool = False,
+        stack_layers: bool = False,
     ) -> None:
         """Keep the encoder and drop the decoder."""
         super().__init__()
@@ -391,6 +429,20 @@ class WhisperFrontend(AbsFrontend):
         if freeze_encoder and lora is not None:
             raise ValueError("Set freeze_encoder or lora, not both.")
         self.freeze_encoder = bool(freeze_encoder)
+        if multilayer_feature and stack_layers:
+            raise ValueError("Set multilayer_feature or stack_layers, not both.")
+        self.stack_layers = bool(stack_layers)
+        # hidden_states: the input to the first layer, then each layer.
+        self.num_states = (
+            int(self.encoder.config.encoder_layers) + 1
+            if multilayer_feature or stack_layers
+            else 1
+        )
+        self.featurizer = None
+        if multilayer_feature:
+            from espnet2.asr.frontend.espnet_ssl import Featureizer
+
+            self.featurizer = Featureizer(self.num_states)
         # Whisper's positional embeddings are fixed sinusoids. Transformers
         # freezes them at construction, but from_pretrained hands them back
         # trainable, so they are frozen again here.
@@ -452,6 +504,10 @@ class WhisperFrontend(AbsFrontend):
         """Return the width of one output frame."""
         return int(self.encoder.config.d_model)
 
+    def output_layers(self) -> int:
+        """Return the number of stacked states per frame (1 when not stacked)."""
+        return self.num_states if self.stack_layers else 1
+
     def _augment(self, features: torch.Tensor, mel_frames: torch.Tensor) -> torch.Tensor:
         """Apply SpecAugment to the real frames, keeping the 30-second window.
 
@@ -505,7 +561,27 @@ class WhisperFrontend(AbsFrontend):
         with torch.set_grad_enabled(
             torch.is_grad_enabled() and not self.freeze_encoder
         ):
-            frames = self.encoder(input_features).last_hidden_state
+            if self.featurizer is not None or self.stack_layers:
+                out = self.encoder(input_features, output_hidden_states=True)
+            else:
+                out = self.encoder(input_features)
+        if self.featurizer is not None or self.stack_layers:
+            states = list(out.hidden_states)
+            # The last state is the encoder's output after its final layer
+            # normalisation (Transformers 5 records it so); set it explicitly
+            # so that this holds whatever the version records there.
+            states[-1] = out.last_hidden_state
+            # Featureizer would silently drop extra states.
+            if len(states) != self.num_states:
+                raise RuntimeError(
+                    f"expected {self.num_states} hidden states, got {len(states)}"
+                )
+            if self.stack_layers:
+                frames = torch.stack(states, dim=2)
+            else:
+                frames = self.featurizer(states)
+        else:
+            frames = out.last_hidden_state
 
         frame_lengths = torch.div(mel_frames + 1, 2, rounding_mode="floor")
         return frames, torch.clamp(frame_lengths, min=1).to(torch.long)

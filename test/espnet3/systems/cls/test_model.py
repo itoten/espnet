@@ -8,6 +8,7 @@ from torch import nn
 from espnet3.systems.cls.src.model import (
     ClassificationHead,
     ClsModel,
+    MultiLayerFeatureHead,
     PointwiseConvHead,
     WaveformNormalize,
 )
@@ -427,3 +428,69 @@ def test_init_param_reads_lightning_prefix(tmp_path):
 def test_init_param_rejects_a_missing_file(tmp_path):
     with pytest.raises(FileNotFoundError, match="init_param"):
         _model(init_param=str(tmp_path / "missing.pth"))
+
+
+LAYERS = 3
+
+
+class FakeStackedFrontend(FakeFrontend):
+    """Stands in for a frontend with stack_layers: LAYERS states per frame."""
+
+    def output_layers(self):
+        return LAYERS
+
+    def forward(self, speech, speech_lengths):
+        frames, frame_lengths = super().forward(speech, speech_lengths)
+        states = [frames * (i + 1) for i in range(LAYERS)]
+        return torch.stack(states, dim=2), frame_lengths
+
+
+def test_mfa_head_maps_stacked_states_to_logits():
+    head = MultiLayerFeatureHead(4, 3, 7, adapter_size=8)
+    logits = head(torch.randn(2, 10, 3, 4), torch.tensor([10, 6]))
+    assert logits.shape == (2, 7)
+    # Each layer has its own adapter; the pooling sees 3 * 8 channels.
+    assert len(head.adapters) == 3
+    assert head.adapters[0][0].weight is not head.adapters[1][0].weight
+    assert head.pooling.output_size() == 2 * 3 * 8
+
+
+def test_mfa_head_ignores_the_padding_frames():
+    head = MultiLayerFeatureHead(4, 3, 7, adapter_size=8).eval()
+    frames = torch.randn(1, 10, 3, 4)
+    padded = frames.clone()
+    padded[:, 6:] = 100.0
+    lengths = torch.tensor([6])
+    assert torch.allclose(head(frames, lengths), head(padded, lengths), atol=1e-5)
+
+
+def test_mfa_head_reads_every_layer():
+    head = MultiLayerFeatureHead(4, 3, 7, adapter_size=8).eval()
+    frames = torch.randn(2, 10, 3, 4)
+    lengths = torch.tensor([10, 6])
+    base = head(frames, lengths)
+    for layer in range(3):
+        changed = frames.clone()
+        changed[:, :, layer] += 1.0
+        assert not torch.allclose(head(changed, lengths), base)
+
+
+def test_mfa_head_rejects_a_wrong_layer_count():
+    head = MultiLayerFeatureHead(4, 3, 7)
+    with pytest.raises(ValueError, match="shape"):
+        head(torch.randn(2, 10, 2, 4), torch.tensor([10, 6]))
+
+
+def test_mfa_head_type_in_the_model_trains():
+    model = ClsModel(FakeStackedFrontend(), num_classes=7, head_type="mfa",
+                     mfa_adapter_size=8)
+    assert isinstance(model.head, MultiLayerFeatureHead)
+    loss, stats, _ = model(**_batch())
+    loss.backward()
+    assert model.head.adapters[2][0].weight.grad is not None
+    assert model.frontend.projection.weight.grad is not None
+
+
+def test_mfa_head_type_needs_stacked_layers():
+    with pytest.raises(ValueError, match="stack_layers"):
+        ClsModel(FakeFrontend(), num_classes=7, head_type="mfa")

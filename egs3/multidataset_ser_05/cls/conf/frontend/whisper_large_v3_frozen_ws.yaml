@@ -1,0 +1,20 @@
+# Whisper-large-v3 (openai/whisper-large-v3), encoder only, frozen: the head
+# and the layer weights learn. The head reads a learned weighted sum of all
+# 33 hidden states (ESPnet's Featureizer: the input to the first layer, then
+# each layer's output, the last after the encoder's final layer
+# normalisation), as Vox-Profile reads Whisper. Otherwise as
+# `whisper_large_v3_frozen.yaml` (which reads only the last layer).
+_target_: espnet3.systems.cls.src.frontend.WhisperFrontend
+whisper:
+  _target_: transformers.WhisperModel.from_pretrained
+  pretrained_model_name_or_path: openai/whisper-large-v3
+  attn_implementation: sdpa
+  # The checkpoint is stored in float16, which Transformers 5 keeps by
+  # default (`dtype: auto`); load it in float32 like the other encoders.
+  dtype: float32
+feature_extractor:
+  _target_: transformers.WhisperFeatureExtractor.from_pretrained
+  pretrained_model_name_or_path: openai/whisper-large-v3
+freeze_encoder: true
+multilayer_feature: true
+compile_layers: true
