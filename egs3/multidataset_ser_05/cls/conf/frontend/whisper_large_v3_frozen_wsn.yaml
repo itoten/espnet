@@ -1,0 +1,20 @@
+# As `whisper_large_v3_frozen_ws.yaml`, but each of the 33 hidden states is
+# normalised over its channels (layer normalisation without learned
+# parameters) before the weighted sum, as S3PRL's Featurizer with
+# `normalize` (`normalize_layers`). Whisper's intermediate states are not
+# normalised and differ in size by orders of magnitude.
+_target_: espnet3.systems.cls.src.frontend.WhisperFrontend
+whisper:
+  _target_: transformers.WhisperModel.from_pretrained
+  pretrained_model_name_or_path: openai/whisper-large-v3
+  attn_implementation: sdpa
+  # The checkpoint is stored in float16, which Transformers 5 keeps by
+  # default (`dtype: auto`); load it in float32 like the other encoders.
+  dtype: float32
+feature_extractor:
+  _target_: transformers.WhisperFeatureExtractor.from_pretrained
+  pretrained_model_name_or_path: openai/whisper-large-v3
+freeze_encoder: true
+multilayer_feature: true
+compile_layers: true
+normalize_layers: true

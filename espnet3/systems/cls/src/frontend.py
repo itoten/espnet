@@ -379,6 +379,14 @@ class WhisperFrontend(AbsFrontend):
             layer, the last one after the encoder's final layer normalisation
             (the encoder's ``last_hidden_state``). Vox-Profile reads Whisper
             this way. The weights learn even when the encoder is frozen.
+        normalize_layers: With ``multilayer_feature``, whether to normalise
+            each hidden state over its channels (layer normalisation without
+            learned parameters) before the weighted sum, as S3PRL's
+            ``Featurizer`` does with ``normalize`` (ESPnet's ``Featureizer``
+            is a simplified copy of it without that option). Whisper's
+            intermediate states are not normalised and differ in size by
+            orders of magnitude, so without it the largest states dominate
+            the sum.
         stack_layers: Whether to give the classifier every hidden state,
             stacked as ``(B, T, L, D)`` (the same states, in the same order,
             that ``multilayer_feature`` weights), instead of one sequence of
@@ -419,6 +427,7 @@ class WhisperFrontend(AbsFrontend):
         specaug: Optional[nn.Module] = None,
         multilayer_feature: bool = False,
         stack_layers: bool = False,
+        normalize_layers: bool = False,
     ) -> None:
         """Keep the encoder and drop the decoder."""
         super().__init__()
@@ -431,6 +440,9 @@ class WhisperFrontend(AbsFrontend):
         self.freeze_encoder = bool(freeze_encoder)
         if multilayer_feature and stack_layers:
             raise ValueError("Set multilayer_feature or stack_layers, not both.")
+        if normalize_layers and not multilayer_feature:
+            raise ValueError("normalize_layers needs multilayer_feature.")
+        self.normalize_layers = bool(normalize_layers)
         self.stack_layers = bool(stack_layers)
         # hidden_states: the input to the first layer, then each layer.
         self.num_states = (
@@ -579,6 +591,10 @@ class WhisperFrontend(AbsFrontend):
             if self.stack_layers:
                 frames = torch.stack(states, dim=2)
             else:
+                if self.normalize_layers:
+                    # S3PRL's Featurizer with `normalize`, of which ESPnet's
+                    # Featureizer is a simplified copy without that option.
+                    states = [F.layer_norm(h, h.shape[-1:]) for h in states]
                 frames = self.featurizer(states)
         else:
             frames = out.last_hidden_state

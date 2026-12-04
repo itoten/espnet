@@ -1184,3 +1184,26 @@ def test_wav2vec2_stack_layers_gives_every_state_with_the_normalised_last():
 def test_wav2vec2_stack_layers_and_weighted_sum_are_exclusive():
     with pytest.raises(ValueError, match="not both"):
         Wav2Vec2Frontend(_tiny_hubert(), multilayer_feature=True, stack_layers=True)
+
+
+def test_whisper_normalize_layers_normalises_each_state_before_the_sum():
+    frontend = WhisperFrontend(
+        _tiny_whisper(layers=3), WhisperFeatureExtractor(),
+        multilayer_feature=True, normalize_layers=True,
+    ).eval()
+    speech, lengths = _speech([16000, 8000])
+    out = frontend.encoder(_features(frontend, speech, lengths), output_hidden_states=True)
+    states = list(out.hidden_states)
+    states[-1] = out.last_hidden_state
+    expected = torch.stack(
+        [torch.nn.functional.layer_norm(h, h.shape[-1:]) for h in states]
+    ).mean(0)
+
+    frames, _ = frontend(speech, lengths)
+
+    assert torch.allclose(frames, expected, atol=1e-5)
+
+
+def test_whisper_normalize_layers_needs_the_weighted_sum():
+    with pytest.raises(ValueError, match="multilayer_feature"):
+        WhisperFrontend(_tiny_whisper(), WhisperFeatureExtractor(), normalize_layers=True)
