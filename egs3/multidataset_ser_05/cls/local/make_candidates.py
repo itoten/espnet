@@ -86,7 +86,9 @@ def main() -> None:
     parser.add_argument("--min_dnsmos", type=float, default=3.3)
     parser.add_argument("--min_duration", type=float, default=0.5)
     parser.add_argument("--max_duration", type=float, default=30.0)
-    parser.add_argument("--max_per_video", type=int, default=20)
+    parser.add_argument(
+        "--max_per_video", type=int, default=20, help="0 keeps every utterance of a video"
+    )
     parser.add_argument("--hours", type=float, default=0.0)
     parser.add_argument("--shard_size", type=int, default=50000)
     parser.add_argument("--seed", type=int, default=0)
@@ -142,7 +144,8 @@ def main() -> None:
         & (df.duration <= args.max_duration)
     ]
     df = df.iloc[rng.permutation(len(df))]
-    df = df.groupby("video", sort=False).head(args.max_per_video)
+    if args.max_per_video > 0:
+        df = df.groupby("video", sort=False).head(args.max_per_video)
     if args.hours > 0:
         cumulative = df.duration.cumsum() / 3600
         df = df[cumulative <= args.hours]

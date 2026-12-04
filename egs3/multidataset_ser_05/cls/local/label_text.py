@@ -173,10 +173,21 @@ def main() -> None:
     parser.add_argument("--max_model_len", type=int, default=1024)
     parser.add_argument("--batch_size", type=int, default=256)
     parser.add_argument("--limit", type=int, default=0)
+    parser.add_argument(
+        "--part",
+        default="",
+        help="K/N: label only the K-th (0-based) of N equal, contiguous parts of the rows",
+    )
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
 
     table = pd.read_parquet(args.candidates, columns=["utt_id", "text"])
+    if args.part:
+        index, parts = (int(v) for v in args.part.split("/"))
+        if not 0 <= index < parts:
+            raise ValueError(f"--part {args.part}: K must be in [0, N)")
+        bounds = np.linspace(0, len(table), parts + 1).astype(int)
+        table = table.iloc[bounds[index] : bounds[index + 1]].reset_index(drop=True)
     if args.limit > 0:
         table = table.head(args.limit)
     texts = [str(t).strip() for t in table.text]
