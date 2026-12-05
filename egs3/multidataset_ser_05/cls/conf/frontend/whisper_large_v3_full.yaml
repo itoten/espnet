@@ -1,0 +1,18 @@
+# Whisper-large-v3 (openai/whisper-large-v3), encoder only, fine-tuned whole
+# with the head. Every waveform is padded (or cut) to 30 seconds by Whisper's own
+# feature extractor (128-dimensional log-mel), as in its pre-training; the
+# head reads only the frames of the real waveform. The head reads the last
+# layer's output (after the encoder's final layer normalisation).
+_target_: espnet3.systems.cls.src.frontend.WhisperFrontend
+whisper:
+  _target_: transformers.WhisperModel.from_pretrained
+  pretrained_model_name_or_path: openai/whisper-large-v3
+  attn_implementation: sdpa
+  # The checkpoint is stored in float16, which Transformers 5 keeps by
+  # default (`dtype: auto`); load it in float32 like the other encoders.
+  dtype: float32
+feature_extractor:
+  _target_: transformers.WhisperFeatureExtractor.from_pretrained
+  pretrained_model_name_or_path: openai/whisper-large-v3
+freeze_encoder: false
+compile_layers: true
