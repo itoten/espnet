@@ -241,6 +241,29 @@ def test_dataset_train_gives_label_prob(tmp_path, monkeypatch):
     assert one_hot.tolist() == [0, 1, 0, 0, 0, 0, 0]
 
 
+def test_dataset_valid_id_joins_the_in_domain_devs(tmp_path, monkeypatch):
+    """`valid_id`: every dev_id_<corpus> of multidataset_ser_04, one-hot targets."""
+    src, pseudo = _source(tmp_path)
+    (src / "manifest_filtered" / "dev_id_b.tsv").write_text("b-9\t/b9.wav\tfear\n")
+    (src / "manifest_filtered" / "dev_id_a.tsv").write_text(
+        "a-8\t/a8.wav\thappy\na-9\t/a9.wav\tsad\n"
+    )
+    (src / "manifest_filtered" / "dev_ood_c.tsv").write_text("c-1\t/c1.wav\tsad\n")
+    _env(monkeypatch, tmp_path, src, pseudo)
+    builder.MultidatasetSer05Builder().build(recipe_dir=tmp_path)
+    dataset = MultidatasetSer05Dataset("valid_id", recipe_dir=tmp_path)
+    assert dataset.utt_ids == ["a-8", "a-9", "b-9"]
+    assert dataset.labels == ["happy", "sad", "fear"]
+    assert dataset.label_prob(dataset._rows[2]).tolist() == [0, 0, 0, 0, 0, 1, 0]
+
+
+def test_dataset_valid_id_needs_the_built_setting(tmp_path, monkeypatch):
+    src, pseudo = _source(tmp_path)
+    _env(monkeypatch, tmp_path, src, pseudo)
+    with pytest.raises(FileNotFoundError):
+        MultidatasetSer05Dataset("valid_id", recipe_dir=tmp_path)
+
+
 def test_dataset_candidates_reads_the_tar(tmp_path):
     tar_path = _make_tar(tmp_path / "EN-B000001.tar", ["EN_a_W000001"])
     with tarfile.open(tar_path) as tar:

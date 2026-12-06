@@ -12,6 +12,7 @@ from egs3.multidataset_ser_05.cls.dataset.builder import (
     MultidatasetSer05Builder,
     read_rows,
     resolve_data_root,
+    resolve_source_root,
 )
 from egs3.multidataset_ser_05.cls.dataset.tar_audio import is_tar_spec, read_tar_audio
 from espnet3.components.data.base_dataset import BaseDataset
@@ -35,7 +36,10 @@ class MultidatasetSer05Dataset(BaseDataset):
 
     Args:
         split: ``train`` or ``valid`` (this recipe's data directory, see
-            ``dataset/builder.py``); ``candidates`` (unlabeled utterances to
+            ``dataset/builder.py``); ``valid_id`` (the in-domain dev: every
+            ``dev_id_<corpus>`` of multidataset_ser_04, 5 % of each training
+            corpus, as one set, for the learning curve beside ``valid``; see
+            ``extra_valid`` in ``conf/training.yaml``); ``candidates`` (unlabeled utterances to
             pseudo-label, from ``candidates``); or any evaluation or
             development set of multidataset_ser_04 (e.g. ``ravdess``,
             ``dev_ood_resd``), read through that recipe.
@@ -89,6 +93,23 @@ class MultidatasetSer05Dataset(BaseDataset):
                     "run the create_dataset stage"
                 )
             self._rows = read_rows(data_root / "manifest_filtered" / f"{self.split}.tsv")
+            self._classes = (data_root / "token_list").read_text().split()[:-1]
+            return
+        if self.split == "valid_id":
+            data_root = resolve_data_root(recipe_root)
+            if not MultidatasetSer05Builder().is_built(recipe_dir=recipe_root):
+                raise FileNotFoundError(
+                    f"{data_root} is missing or was built with other settings; "
+                    "run the create_dataset stage"
+                )
+            paths = sorted(
+                (resolve_source_root() / "manifest_filtered").glob("dev_id_*.tsv")
+            )
+            if not paths:
+                raise FileNotFoundError(
+                    "No dev_id_*.tsv in multidataset_ser_04's manifest_filtered"
+                )
+            self._rows = [row for path in paths for row in read_rows(path)]
             self._classes = (data_root / "token_list").read_text().split()[:-1]
             return
         from egs3.multidataset_ser_04.cls.dataset.dataset import (

@@ -1211,3 +1211,113 @@ def test_param_groups_absent_keeps_one_group():
     module = ESPnetLightningModule(DummyFeaturizerModel(), config)
     optimizer = module.configure_optimizers()["optimizer"]
     assert len(optimizer.param_groups) == 1
+
+
+def make_extra_valid_config(extra_valid):
+    config = make_single_config()
+    config.extra_valid = extra_valid
+    return config
+
+
+IN_DOMAIN = {
+    "name": "in_domain",
+    "dataset": [{"name": "dummy_in_domain", "data_src": DUMMY_DATA_SRC}],
+}
+
+
+def test_extra_valid_absent_keeps_one_loader():
+    """Without `extra_valid`, validation keeps its one loader."""
+    module = ESPnetLightningModule(DummySingleModel(), make_single_config())
+    module._trainer = type("DummyTrainer", (), {"current_epoch": 0})()
+    assert module.extra_valid == []
+    assert not isinstance(module.val_dataloader(), list)
+
+
+def test_extra_valid_adds_a_loader_and_logs_under_its_name():
+    """An extra validation set is a second loader logging `valid/<name>/<key>`."""
+    module = ESPnetLightningModule(
+        DummySingleModel(), make_extra_valid_config([IN_DOMAIN])
+    )
+    module._trainer = type("DummyTrainer", (), {"current_epoch": 0})()
+    loaders = module.val_dataloader()
+    assert isinstance(loaders, list) and len(loaders) == 2
+    logged, kwargs_seen = {}, {}
+
+    def capture(payload, **kwargs):
+        logged.update(payload)
+        kwargs_seen.update(kwargs)
+
+    module.log_dict = capture
+    module.validation_step(next(iter(loaders[1])), 0, dataloader_idx=1)
+    assert set(logged) == {"valid/in_domain/loss"}
+    assert kwargs_seen["sync_dist"] is True
+    assert kwargs_seen["add_dataloader_idx"] is False
+    logged.clear()
+    module.validation_step(next(iter(loaders[0])), 0, dataloader_idx=0)
+    assert set(logged) == {"valid/loss"}
+
+
+@pytest.mark.parametrize(
+    "extra_valid",
+    [
+        [{"dataset": IN_DOMAIN["dataset"]}],
+        [{"name": "a/b", "dataset": IN_DOMAIN["dataset"]}],
+        [{"name": "in_domain"}],
+        [IN_DOMAIN, IN_DOMAIN],
+    ],
+)
+def test_extra_valid_rejects_bad_entries(extra_valid):
+    with pytest.raises(ValueError):
+        ESPnetLightningModule(DummySingleModel(), make_extra_valid_config(extra_valid))
+
+
+def test_extra_valid_shape_files_replace_only_the_valid_ones():
+    """`shape_files` replaces dataloader.valid's; the rest of the config stays."""
+    config = make_extra_valid_config(
+        [{**IN_DOMAIN, "shape_files": ["stats/in_domain/valid/feats_shape"]}]
+    )
+    config.dataloader.train.iter_factory = {
+        "shuffle": True,
+        "batches": {"type": "numel", "shape_files": ["stats/train/feats_shape"]},
+    }
+    config.dataloader.valid.iter_factory = {
+        "shuffle": False,
+        "batches": {"type": "numel", "shape_files": ["stats/valid/feats_shape"]},
+    }
+    module = ESPnetLightningModule(DummySingleModel(), config)
+    extra_config = module.extra_valid[0]["config"]
+    batches = extra_config.dataloader.valid.iter_factory.batches
+    assert list(batches.shape_files) == ["stats/in_domain/valid/feats_shape"]
+    assert batches.type == "numel"
+    assert extra_config.dataloader.train == config.dataloader.train
+    assert list(config.dataloader.valid.iter_factory.batches.shape_files) == [
+        "stats/valid/feats_shape"
+    ]
+
+
+def test_collect_stats_covers_the_extra_valid_sets(monkeypatch, tmp_path):
+    """collect_stats writes `<stats_dir>/<name>/valid`; `splits` selects sets."""
+    from espnet3.components.modeling import lightning_module as lm
+
+    calls = []
+    monkeypatch.setattr(
+        lm, "collect_stats", lambda **kwargs: calls.append(kwargs)
+    )
+    config = make_extra_valid_config([IN_DOMAIN])
+    config.stats_dir = str(tmp_path)
+    config.model = {"_target_": "torch.nn.Identity"}
+    module = ESPnetLightningModule(DummySingleModel(), config)
+    module.collect_stats()
+    assert [(c["mode"], c["output_dir"]) for c in calls] == [
+        ("train", tmp_path),
+        ("valid", tmp_path),
+        ("valid", tmp_path / "in_domain"),
+    ]
+    assert calls[2]["dataset_config"].valid[0].name == "dummy_in_domain"
+    calls.clear()
+    module.collect_stats(splits=["in_domain"])
+    assert [(c["mode"], c["output_dir"]) for c in calls] == [
+        ("valid", tmp_path / "in_domain")
+    ]
+    with pytest.raises(ValueError):
+        module.collect_stats(splits=["unknown"])
