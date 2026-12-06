@@ -188,6 +188,13 @@ trainer:
   max_epochs: ${oc.decode:${oc.env:MULTIDATASET_SER_05_EPOCHS,20}}
   # MULTIDATASET_SER_05_VAL_EVERY sets how often to validate (in epochs).
   check_val_every_n_epoch: ${oc.decode:${oc.env:MULTIDATASET_SER_05_VAL_EVERY,1}}
+  # Validate this many times per training epoch as well: a float in (0, 1]
+  # is Lightning's `val_check_interval` (the fraction of an epoch between two
+  # validations; 1.0, once at the end of the epoch, by default).
+  # MULTIDATASET_SER_05_VAL_INTERVAL=0.5 validates in the middle and at the end
+  # of each epoch. The top-K checkpoints are saved at every validation with
+  # the step in their names, so the K-best average picks from all of them.
+  val_check_interval: ${oc.decode:${oc.env:MULTIDATASET_SER_05_VAL_INTERVAL,1.0}}
   # bf16 autocast: faster and lighter than fp32 on H100/H200-class GPUs.
   # Set MULTIDATASET_SER_05_PRECISION=32-true to train in fp32 instead.
   precision: ${oc.env:MULTIDATASET_SER_05_PRECISION,bf16-mixed}
