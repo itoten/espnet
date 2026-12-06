@@ -68,6 +68,22 @@ dataset:
     token_type: word
     token_list: ${data_dir}/token_list
 
+# The in-domain dev (5 % of each training corpus, `valid_id` of
+# `dataset/dataset.py`) as a second validation set, for its learning curve
+# beside the out-of-domain one: logged as `valid/in_domain/acc` and
+# `valid/in_domain/loss` every validation epoch, never used to choose the
+# weights. Off by default (it takes about 2.4 times the validation time of
+# `valid`); MULTIDATASET_SER_05_EXTRA_VALID=in_domain_valid turns it on. Run
+# `collect_stats` once for its shape files (`<stats_dir>/in_domain`).
+in_domain_valid:
+  - name: in_domain
+    dataset:
+      - data_src_args:
+          split: valid_id
+    shape_files:
+      - ${stats_dir}/in_domain/valid/feats_shape
+extra_valid: ${oc.select:${oc.env:MULTIDATASET_SER_05_EXTRA_VALID,_none_},null}
+
 ##########################################################
 #                      MODEL SETTING                     #
 ##########################################################

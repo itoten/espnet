@@ -3,7 +3,7 @@
 import logging
 import re
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence
 
 import lightning
 import torch
@@ -167,6 +167,7 @@ class ESPnetLightningModule(lightning.LightningModule):
         data_organizer.log_summary(logger)
         self.train_dataset = data_organizer.train
         self.valid_dataset = data_organizer.valid
+        self.extra_valid = self._build_extra_valid()
         self.nan_countdown = 0
 
         self._optimizer_specs: List[OptimizerSpec] = []
@@ -430,7 +431,11 @@ class ESPnetLightningModule(lightning.LightningModule):
         log_kwargs = dict(
             prog_bar=True,
             logger=True,
-            sync_dist=(mode == "valid"),
+            # `valid` and every extra validation set (`valid/<name>`)
+            sync_dist=mode.startswith("valid"),
+            # The extra validation sets carry their name in `mode`; Lightning's
+            # `/dataloader_idx_N` suffix would rename `valid/<key>` as well.
+            add_dataloader_idx=False,
         )
         if weight is not None:
             log_kwargs["batch_size"] = (
@@ -1197,9 +1202,17 @@ class ESPnetLightningModule(lightning.LightningModule):
         """Training step logic."""
         return self._step(batch, batch_idx, mode="train")
 
-    def validation_step(self, batch, batch_idx):
-        """Run the validation step logic."""
-        return self._step(batch, batch_idx, mode="valid")
+    def validation_step(self, batch, batch_idx, dataloader_idx=0):
+        """Run the validation step logic.
+
+        The first validation loader (``dataset.valid``) logs ``valid/<key>``;
+        the extra validation sets (``extra_valid``) log
+        ``valid/<name>/<key>``.
+        """
+        mode = "valid"
+        if dataloader_idx > 0:
+            mode = f"valid/{self.extra_valid[dataloader_idx - 1]['name']}"
+        return self._step(batch, batch_idx, mode=mode)
 
     def on_train_epoch_end(self) -> None:
         """Step epoch-based schedulers after metrics have been aggregated.
@@ -1318,7 +1331,99 @@ class ESPnetLightningModule(lightning.LightningModule):
             epoch=self.current_epoch,
         )
         with log_stage("valid"):
-            return builder.build(mode="valid")
+            loader = builder.build(mode="valid")
+        if not self.extra_valid:
+            return loader
+        loaders = [loader]
+        for extra in self.extra_valid:
+            extra["dataset"].use_espnet_collator = isinstance(
+                self.collate_fn, CommonCollateFn
+            )
+            builder = DataLoaderBuilder(
+                dataset=extra["dataset"],
+                config=extra["config"],
+                collate_fn=self.collate_fn,
+                num_device=self.config.num_device,
+                epoch=self.current_epoch,
+            )
+            with log_stage(f"valid/{extra['name']}"):
+                loaders.append(builder.build(mode="valid"))
+        return loaders
+
+    def _build_extra_valid(self) -> List[Dict[str, Any]]:
+        """Build the extra validation sets of ``config.extra_valid``.
+
+        ESPnet3 (as ESPnet2's trainer) validates on one set: the entries of
+        ``dataset.valid`` are concatenated and scored together. A run that
+        selects its weights on one set (e.g. an out-of-domain dev) but also
+        wants the learning curve of another (e.g. an in-domain dev) without
+        mixing the two lists that one under ``extra_valid``::
+
+            extra_valid:
+              - name: in_domain
+                dataset:           # entries as in dataset.valid
+                  - data_src_args: {split: valid_id}
+                shape_files:       # replaces dataloader.valid's
+                  - ${stats_dir}/in_domain/valid/feats_shape
+
+        Each set is validated after ``dataset.valid`` every validation epoch
+        (a further Lightning validation loader) and logs ``valid/<name>/<key>``
+        (e.g. ``valid/in_domain/acc``); ``best_model_criterion`` and the
+        schedulers still see ``valid/<key>`` of ``dataset.valid`` only. Its
+        dataset is built with ``dataset``'s other settings (the preprocessor)
+        and its loader with ``dataloader.valid``, its ``shape_files`` (from
+        ``collect_stats``, which also writes ``<stats_dir>/<name>``) replaced.
+
+        Returns:
+            One dict per set: ``name``, ``dataset`` and ``config`` (the config
+            to build its loader from). Empty without ``extra_valid``.
+
+        Raises:
+            ValueError: If an entry lacks ``name`` or ``dataset``, or names
+                repeat.
+        """
+        entries = self.config.get("extra_valid", None)
+        if not entries:
+            return []
+        extras = []
+        for entry in entries:
+            name = entry.get("name", None)
+            if not name or "/" in str(name) or entry.get("dataset", None) is None:
+                raise ValueError(
+                    "Each extra_valid entry needs a `name` (without '/') and "
+                    f"`dataset` entries, got {entry}"
+                )
+            if any(extra["name"] == name for extra in extras):
+                raise ValueError(f"extra_valid name {name!r} is repeated")
+            dataset_config = OmegaConf.merge(
+                self.config.dataset,
+                {"train": entry.dataset, "valid": entry.dataset},
+            )
+            # `train` too: the organizer needs both, and it is never read
+            organizer = instantiate(dataset_config)
+            override: Dict[str, Any] = {}
+            if entry.get("shape_files", None) is not None:
+                override = {
+                    "dataloader": {
+                        "valid": {
+                            "iter_factory": {
+                                "batches": {"shape_files": entry.shape_files}
+                            }
+                        }
+                    }
+                }
+            extras.append(
+                {
+                    "name": str(name),
+                    "dataset": organizer.valid,
+                    "dataset_config": dataset_config,
+                    "config": OmegaConf.merge(self.config, override),
+                }
+            )
+            logger.info(
+                "Extra validation set '%s': %d samples", name, len(organizer.valid)
+            )
+        return extras
 
     def state_dict(self, *args, **kwargs):
         """Return the state dict of the model."""
@@ -1328,10 +1433,18 @@ class ESPnetLightningModule(lightning.LightningModule):
         """Load state dict into the model."""
         return self.model.load_state_dict(state_dict, strict=strict)
 
-    def collect_stats(self):
+    def collect_stats(self, splits: Optional[List[str]] = None):
         """Collect training and validation statistics using ESPnet's collect_stats.
 
-        Requires `config.stats_dir` to be defined. Saves stats under this directory.
+        Requires `config.stats_dir` to be defined. Saves stats under this directory:
+        ``train``, ``valid`` and, for every extra validation set
+        (``extra_valid``), ``<name>/valid``.
+
+        Args:
+            splits: Collect only these (``train``, ``valid`` or extra set
+                names); all of them by default. E.g. ``["in_domain"]`` adds
+                the shape files of a set added after the others were
+                collected.
 
         Raises:
             AssertionError: If `config.stats_dir` is not provided.
@@ -1358,13 +1471,40 @@ class ESPnetLightningModule(lightning.LightningModule):
         if train_mode is not None:
             extra["train_mode"] = bool(train_mode)
 
-        for mode in ["train", "valid"]:
+        jobs = [
+            ("train", dataset_config, dataloader_config, Path(self.config.stats_dir)),
+            ("valid", dataset_config, dataloader_config, Path(self.config.stats_dir)),
+        ]
+        for extra_set in self.extra_valid:
+            jobs.append(
+                (
+                    extra_set["name"],
+                    OmegaConf.create(
+                        OmegaConf.to_container(
+                            extra_set["dataset_config"], resolve=True
+                        )
+                    ),
+                    OmegaConf.create(
+                        OmegaConf.to_container(
+                            extra_set["config"].dataloader, resolve=True
+                        )
+                    ),
+                    Path(self.config.stats_dir) / extra_set["name"],
+                )
+            )
+        known = [job[0] for job in jobs]
+        if splits is not None and not set(splits) <= set(known):
+            raise ValueError(f"Unknown splits {splits}; known: {known}")
+        for name, dataset_config, dataloader_config, output_dir in jobs:
+            if splits is not None and name not in splits:
+                continue
+            mode = "train" if name == "train" else "valid"
             collect_stats(
                 model_config=OmegaConf.to_container(self.config.model, resolve=True),
                 dataset_config=dataset_config,
                 dataloader_config=dataloader_config,
                 mode=mode,
-                output_dir=Path(self.config.stats_dir),
+                output_dir=output_dir,
                 task=getattr(self.config, "task", None),
                 parallel_config=(
                     None
