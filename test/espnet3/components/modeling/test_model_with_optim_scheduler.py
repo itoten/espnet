@@ -1119,3 +1119,95 @@ def test_gradient_clip_val_invokes_clip_grad_norm_with_real_trainer(monkeypatch)
     trainer.fit()
 
     assert calls == [0.01]
+
+
+class DummyFeaturizerModel(nn.Module):
+    def __init__(self):
+        super().__init__()
+        from espnet2.asr.frontend.espnet_ssl import Featureizer
+
+        self.featurizer = Featureizer(3)
+        self.encoder = nn.Linear(2, 1)
+
+    def forward(self, x, **kwargs):
+        loss = self.encoder(self.featurizer([x, 2 * x, 3 * x])).sum()
+        return loss, {"loss": loss.detach()}, None
+
+
+def make_param_group_config(groups, optimizer=None):
+    config = make_single_config()
+    config.optimizer = optimizer or {
+        "_target_": "torch.optim.AdamW",
+        "lr": 0.002,
+        "weight_decay": 0.01,
+    }
+    config.scheduler = {
+        "_target_": "espnet2.schedulers.tristage_lr.TristageLR",
+        "max_steps": 100,
+        "warmup_ratio": 0.1,
+        "hold_ratio": 0.4,
+        "decay_ratio": 0.5,
+        "init_lr_scale": 0.01,
+        "final_lr_scale": 0.05,
+    }
+    config.optimizer_param_groups = groups
+    return config
+
+
+def test_param_groups_set_lr_scale_and_options(caplog):
+    config = make_param_group_config(
+        [{"params": "featurizer", "lr_scale": 10.0, "weight_decay": 0.0}]
+    )
+    module = ESPnetLightningModule(DummyFeaturizerModel(), config)
+    with caplog.at_level(logging.INFO, logger="lightning"):
+        out = module.configure_optimizers()
+    optimizer = out["optimizer"]
+    rest, layer = optimizer.param_groups
+    assert {id(p) for p in layer["params"]} == {id(module.model.featurizer.weights)}
+    assert {id(p) for p in rest["params"]} == {
+        id(module.model.encoder.weight),
+        id(module.model.encoder.bias),
+    }
+    # The scheduler keeps each group's own peak lr and scales both alike.
+    assert layer["initial_lr"] == pytest.approx(0.02)
+    assert rest["initial_lr"] == pytest.approx(0.002)
+    assert layer["lr"] < 0.02
+    assert layer["lr"] == pytest.approx(10.0 * rest["lr"])
+    assert layer["weight_decay"] == 0.0
+    assert rest["weight_decay"] == 0.01
+    assert "Optimizer parameter group 'featurizer'" in caplog.text
+
+
+def test_param_groups_keep_their_ratio_through_the_schedule():
+    config = make_param_group_config([{"params": "featurizer", "lr_scale": 10.0}])
+    module = ESPnetLightningModule(DummyFeaturizerModel(), config)
+    out = module.configure_optimizers()
+    optimizer, scheduler = out["optimizer"], out["lr_scheduler"]["scheduler"]
+    for _ in range(60):
+        optimizer.step()
+        scheduler.step()
+    rest, layer = optimizer.param_groups
+    assert layer["lr"] == pytest.approx(10.0 * rest["lr"])
+
+
+def test_param_groups_reject_unmatched_selector():
+    config = make_param_group_config([{"params": "decoder", "lr_scale": 10.0}])
+    module = ESPnetLightningModule(DummyFeaturizerModel(), config)
+    with pytest.raises(AssertionError, match="No trainable parameters"):
+        module.configure_optimizers()
+
+
+def test_param_groups_reject_overlapping_selectors():
+    config = make_param_group_config(
+        [{"params": "encoder"}, {"params": "encoder.weight", "lr_scale": 2.0}]
+    )
+    module = ESPnetLightningModule(DummyFeaturizerModel(), config)
+    with pytest.raises(AssertionError, match="more than one"):
+        module.configure_optimizers()
+
+
+def test_param_groups_absent_keeps_one_group():
+    config = make_param_group_config(None)
+    module = ESPnetLightningModule(DummyFeaturizerModel(), config)
+    optimizer = module.configure_optimizers()["optimizer"]
+    assert len(optimizer.param_groups) == 1
