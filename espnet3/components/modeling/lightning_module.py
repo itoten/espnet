@@ -525,6 +525,78 @@ class ESPnetLightningModule(lightning.LightningModule):
         pattern = rf"(^|\.){re.escape(selector)}(\.|$)"
         return re.search(pattern, name) is not None
 
+    def _build_param_groups(self, group_configs: List[dict], base_lr: float) -> list:
+        """Split the trainable parameters into torch optimizer parameter groups.
+
+        This is for the single-optimizer path, where one loss updates every
+        parameter but some parameters need their own learning rate or weight
+        decay (for example the layer weights of a weighted sum of hidden
+        states, which a small encoder-scale learning rate barely moves). The
+        multiple-optimizer path is not a substitute: it runs one backward pass
+        per named optimizer, for separate losses.
+
+        Each entry of ``optimizer_param_groups`` has a ``params`` selector
+        (matched on dot boundaries, as in the multiple-optimizer path), an
+        optional ``lr_scale`` (the group's learning rate is
+        ``optimizer.lr * lr_scale``; schedulers scale each group's own
+        learning rate) and any other per-group option of the optimizer, such
+        as ``weight_decay``. Parameters that no entry selects form the first
+        group, with the optimizer's own settings.
+
+        Example:
+            .. code-block:: yaml
+
+                optimizer:
+                  _target_: torch.optim.AdamW
+                  lr: 0.002
+                  weight_decay: 0.01
+                optimizer_param_groups:
+                  - params: featurizer
+                    lr_scale: 10.0
+                    weight_decay: 0.0
+
+        Raises:
+            AssertionError: If an entry has no ``params``, selects no trainable
+                parameter, or selects a parameter another entry selected.
+        """
+        trainable = [(n, p) for n, p in self.named_parameters() if p.requires_grad]
+        taken = set()
+        groups = []
+        for config in group_configs:
+            config = dict(config)
+            selector = config.pop("params", None)
+            if not selector:
+                raise AssertionError("Each optimizer_param_groups entry needs `params`.")
+            names = [
+                n for n, _ in trainable if self._param_name_matches_selector(n, selector)
+            ]
+            if not names:
+                raise AssertionError(
+                    f"No trainable parameters found for optimizer_param_groups "
+                    f"selector '{selector}'."
+                )
+            for n in names:
+                if n in taken:
+                    raise AssertionError(
+                        f"Parameter {n} is selected by more than one "
+                        "optimizer_param_groups entry."
+                    )
+                taken.add(n)
+            lr_scale = float(config.pop("lr_scale", 1.0))
+            group = {"params": [p for n, p in trainable if n in names]}
+            group["lr"] = base_lr * lr_scale
+            group.update(config)
+            groups.append(group)
+            logger.info(
+                "Optimizer parameter group '%s': %d tensors (%s values), %s",
+                selector,
+                len(group["params"]),
+                format_number(sum(p.numel() for p in group["params"])),
+                {k: v for k, v in group.items() if k != "params"},
+            )
+        rest = [p for n, p in trainable if n not in taken]
+        return ([{"params": rest}] if rest else []) + groups
+
     def _instantiate_named_optimizers(
         self, specs: List[OptimizerSpec]
     ) -> List[torch.optim.Optimizer]:
@@ -705,6 +777,14 @@ class ESPnetLightningModule(lightning.LightningModule):
             ), "Mixture of `scheduler` and `schedulers` is not allowed."
 
             params = filter(lambda p: p.requires_grad, self.parameters())
+            group_configs = getattr(self.config, "optimizer_param_groups", None)
+            if group_configs:
+                if OmegaConf.is_config(group_configs):
+                    group_configs = OmegaConf.to_container(group_configs, resolve=True)
+                params = self._build_param_groups(
+                    list(group_configs),
+                    float(OmegaConf.select(self.config, "optimizer.lr")),
+                )
             optimizer = instantiate(
                 OmegaConf.to_container(self.config.optimizer, resolve=True), params
             )

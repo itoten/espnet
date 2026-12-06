@@ -107,6 +107,16 @@ optimizer:
   # MULTIDATASET_SER_05_WEIGHT_DECAY sets it (0.01 by default).
   weight_decay: ${oc.decode:${oc.env:MULTIDATASET_SER_05_WEIGHT_DECAY,0.01}}
 
+# Parameter groups with their own lr (`lr_scale` times the peak lr) or
+# optimizer options, none by default (one group). The layer weights of a
+# weighted sum of hidden states (`featurizer`) start equal and, at the
+# encoder's or the head's lr, barely move within the epochs that the
+# out-of-domain validation picks; give them a larger lr, without weight decay
+# (which pulls them back to equal weights), with
+# MULTIDATASET_SER_05_PARAM_GROUPS, e.g.
+# "[{params: featurizer, lr_scale: 10.0, weight_decay: 0.0}]".
+optimizer_param_groups: ${oc.create:${oc.decode:${oc.env:MULTIDATASET_SER_05_PARAM_GROUPS,null}}}
+
 # The lr schedule, `lr_schedule`, comes from `conf/lr_schedule/<name>.yaml`,
 # chosen by MULTIDATASET_SER_05_LR_SCHEDULE in the `defaults` of each
 # `conf/training_<encoder>.yaml` (`tristage` by default). It is written under
@@ -183,8 +193,11 @@ trainer:
   # The gradient norm of every update before clipping (`train/grad_norm`) and
   # whether clipping changed it (`train/grad_clipped`), as ESPnet2's trainer
   # logs `grad_norm`.
+  # With a weighted sum of hidden states, the layer weights are logged after
+  # every training epoch (`layer_weights/...`; nothing without one).
   callbacks:
     - _target_: espnet3.components.callbacks.grad_norm.GradNormLogger
+    - _target_: espnet3.components.callbacks.layer_weights.LayerWeightLogger
   max_epochs: ${oc.decode:${oc.env:MULTIDATASET_SER_05_EPOCHS,20}}
   # MULTIDATASET_SER_05_VAL_EVERY sets how often to validate (in epochs).
   check_val_every_n_epoch: ${oc.decode:${oc.env:MULTIDATASET_SER_05_VAL_EVERY,1}}
