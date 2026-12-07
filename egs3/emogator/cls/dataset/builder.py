@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from importlib import resources
 from pathlib import Path, PurePosixPath
@@ -233,14 +234,21 @@ def assign_splits(entries: list[dict[str, str]]) -> dict[str, str]:
 
 
 def _convert(ffmpeg: str, data: bytes, wav: Path) -> None:
-    """Convert one mp3 (its bytes) to a 16 kHz mono wav at ``wav``."""
+    """Convert one mp3 (its bytes) to a 16 kHz mono wav at ``wav``.
+
+    The mp3 goes through a temporary file, not a pipe: from a pipe ffmpeg
+    does not apply the encoder-delay/padding trim at the end of the stream
+    and the output gets extra samples.
+    """
     part = wav.with_suffix(wav.suffix + ".part")
-    subprocess.run(
-        [ffmpeg, "-i", "pipe:0", "-ac", "1", "-ar", str(_CFG["sampling_rate"])]
-        + ["-f", "wav", "-y", "-hide_banner", "-loglevel", "error", str(part)],
-        input=data,
-        check=True,
-    )
+    with tempfile.NamedTemporaryFile(suffix=".mp3", dir=wav.parent) as mp3:
+        mp3.write(data)
+        mp3.flush()
+        subprocess.run(
+            [ffmpeg, "-i", mp3.name, "-ac", "1", "-ar", str(_CFG["sampling_rate"])]
+            + ["-f", "wav", "-y", "-hide_banner", "-loglevel", "error", str(part)],
+            check=True,
+        )
     part.replace(wav)
 
 

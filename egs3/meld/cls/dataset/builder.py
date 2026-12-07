@@ -202,7 +202,9 @@ def _find_member(members: dict[str, str], candidates: list[str]) -> str:
     )
 
 
-def _locate_members(archive: Path) -> tuple[dict[str, str], dict[str, str]]:
+def _locate_members(
+    archive: Path,
+) -> tuple[dict[str, str | None], dict[str, str]]:
     """Find each split's annotation CSV and clip archive in the MELD archive.
 
     The distributed archive nests one tar per split and names the splits
@@ -212,16 +214,22 @@ def _locate_members(archive: Path) -> tuple[dict[str, str], dict[str, str]]:
         archive: The MELD archive.
 
     Returns:
-        tuple[dict[str, str], dict[str, str]]: Split to CSV member, and split
-        to nested clip-archive member.
+        tuple[dict[str, str | None], dict[str, str]]: Split to CSV member of
+        the outer archive (None when the CSV is inside the nested archive),
+        and split to nested clip-archive member.
     """
     members = {name.removeprefix("./"): name for name in list_archive_members(archive)}
     raw_dir = str(_CFG["archive_subdir"])
     csvs, clip_archives = {}, {}
     for split, spec in _CFG["splits"].items():
-        csvs[split] = _find_member(
-            members, [f"{raw_dir}/{spec['csv_name']}", str(spec["csv_name"])]
-        )
+        # train_sent_emo.csv is not in the outer archive but at the top of
+        # train.tar.gz; None means "read it from the nested archive".
+        for candidate in (f"{raw_dir}/{spec['csv_name']}", str(spec["csv_name"])):
+            if candidate in members:
+                csvs[split] = members[candidate]
+                break
+        else:
+            csvs[split] = None
         clip_archives[split] = _find_member(
             members, [f"{raw_dir}/{spec['clip_archive']}"]
         )
@@ -384,7 +392,11 @@ class MELDBuilder(DatasetBuilder):
 
         _verify(archive)
         csv_members, clip_archives = _locate_members(archive)
-        csv_data = dict(iter_archive_members(archive, csv_members.values()))
+        csv_data = dict(
+            iter_archive_members(
+                archive, [m for m in csv_members.values() if m is not None]
+            )
+        )
 
         excluded = {str(utt_id) for utt_id in _CFG["excluded_utterance_ids"]}
         if _CFG["exclude_duplicates"]:
@@ -392,18 +404,15 @@ class MELDBuilder(DatasetBuilder):
         if _CFG["exclude_conflicting"]:
             excluded |= {str(utt_id) for utt_id in _CFG["conflicting_ids"]}
 
-        # Per split: clip file name to (utt_id, wav, label), in CSV order.
-        wanted: dict[str, dict[str, tuple[str, Path, str]]] = {}
-        for split in _CFG["splits"]:
+        def read_rows(split: str, data: bytes) -> dict[str, tuple[str, Path, str]]:
+            """Clip file name to (utt_id, wav, label), in CSV order."""
             wav_dir = data_root / _CFG["wav_subdir"] / split
             wav_dir.mkdir(parents=True, exist_ok=True)
 
             rows: dict[str, tuple[str, Path, str]] = {}
             # Same decoding as reading the CSV file in text mode.
             with io.TextIOWrapper(
-                io.BytesIO(csv_data[csv_members[split]]),
-                encoding="utf-8",
-                errors="replace",
+                io.BytesIO(data), encoding="utf-8", errors="replace"
             ) as fh:
                 for row in csv.DictReader(fh):
                     utt_id = _utterance_id(row, split)
@@ -414,17 +423,31 @@ class MELDBuilder(DatasetBuilder):
                     clip = f"dia{row['Dialogue_ID']}_utt{row['Utterance_ID']}.mp4"
                     wav = (wav_dir / f"{utt_id}.wav").resolve()
                     rows[clip] = (utt_id, wav, label)
-            wanted[split] = rows
+            return rows
 
         split_of = {member: split for split, member in clip_archives.items()}
         split_entries: dict[str, list[tuple[str, Path, str]]] = {}
         for member, data in iter_archive_members(archive, clip_archives.values()):
             split = split_of[member]
             clip_dir = str(_CFG["splits"][split]["clip_dir"])
-            rows = wanted[split]
+            csv_name = str(_CFG["splits"][split]["csv_name"])
             converted = 0
             # The nested per-split archive is read from memory.
             with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar:
+                if csv_members[split] is not None:
+                    rows = read_rows(split, csv_data[csv_members[split]])
+                else:
+                    inner_csv = [
+                        info
+                        for info in tar.getmembers()
+                        if info.isfile() and info.name.removeprefix("./") == csv_name
+                    ]
+                    if not inner_csv:
+                        raise RuntimeError(
+                            f"Expected file missing from the MELD archive: "
+                            f"{csv_name} (outer or inside {member})"
+                        )
+                    rows = read_rows(split, tar.extractfile(inner_csv[-1]).read())
                 # Name to member; a name stored twice keeps its last copy, as
                 # extracting the archive would.
                 clips = {

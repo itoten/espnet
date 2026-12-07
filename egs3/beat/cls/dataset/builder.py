@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -394,9 +395,14 @@ def segment_recording(data: bytes, name: str) -> tuple[list[Segment], int]:
 
 
 def _cut(
-    ffmpeg: str, data: bytes, start: float, end: float, wav: Path, rate: str
+    ffmpeg: str, source: str, start: float, end: float, wav: Path, rate: str
 ) -> None:
-    """Write ``[start, end]`` of a recording (its file content) as 16 kHz PCM."""
+    """Write ``[start, end]`` of a recording file as 16 kHz PCM.
+
+    ``source`` is a file, not a pipe: with ``-ss`` before ``-i`` ffmpeg seeks
+    in a file but decodes and drops samples on a pipe, which lands on
+    different samples for some recordings.
+    """
     part = wav.with_suffix(wav.suffix + ".part")
     subprocess.run(
         [
@@ -406,7 +412,7 @@ def _cut(
             "-t",
             f"{end - start:.3f}",
             "-i",
-            "pipe:0",
+            source,
             "-ac",
             "1",
             "-ar",
@@ -421,7 +427,6 @@ def _cut(
             "error",
             str(part),
         ],
-        input=data,
         check=True,
     )
     part.replace(wav)
@@ -619,15 +624,22 @@ class BeatBuilder(DatasetBuilder):
             len(jobs),
             num_workers,
         )
-        # One recording at a time is held in memory; its cuts run in parallel.
+        # One recording at a time is written to a temporary file next to the
+        # output; its cuts run in parallel and the file is removed after them.
         with ThreadPoolExecutor(max_workers=int(num_workers)) as pool:
             for name, data in iter_archive_members(archive, jobs):
-                futures = [
-                    pool.submit(_cut, ffmpeg, data, start, end, wav, rate)
-                    for start, end, wav in jobs[name]
-                ]
-                for future in futures:
-                    future.result()
+                with tempfile.NamedTemporaryFile(
+                    suffix=".wav", dir=wav_dir
+                ) as recording:
+                    recording.write(data)
+                    recording.flush()
+                    del data
+                    futures = [
+                        pool.submit(_cut, ffmpeg, recording.name, start, end, wav, rate)
+                        for start, end, wav in jobs[name]
+                    ]
+                    for future in futures:
+                        future.result()
 
         segments_file = data_root / str(_CFG["segments_path"])
         part = segments_file.with_suffix(segments_file.suffix + ".part")
