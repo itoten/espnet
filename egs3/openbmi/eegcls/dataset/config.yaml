@@ -1,13 +1,30 @@
 builder:
   # Source ----------------------------------------------------------------
   # OpenBMI (Lee et al., 2019, GigaDB 100542). Only the motor-imagery files are
-  # used. Point `OPENBMI` at the directory holding `session1/` and `session2/`.
+  # used. Point `OPENBMI` at the corpus directory: the files are kept, exactly
+  # as GigaDB publishes them, under its `ARCHIVES/` (e.g.
+  # `ARCHIVES/session1/s1/sess01_subj01_EEG_MI.mat`), and read from there.
   source_env_var: OPENBMI
+  archives_dir: ARCHIVES
 
   # Download --------------------------------------------------------------
-  # Files are fetched one by one, only when missing. There is no resume: an
-  # interrupted file is fetched again from the start.
+  # `files.tsv` lists every file fetched, by its path under `base_url`.
+  # Nothing is downloaded unless a provenance sheet in `provenance_dir` with
+  # verdict ALLOW or DOWNLOAD_ONLY covers `base_url`. Each file is fetched into
+  # `download_dir` (under the output directory, never into the corpus), checked,
+  # copied into `ARCHIVES/`, read back, and recorded in
+  # `ARCHIVES/DOWNLOADS.tsv`. Files already present are checked and recorded,
+  # not fetched again.
   base_url: https://s3.ap-northeast-1.wasabisys.com/gigadb-datasets/live/pub/10.5524/100001_101000/100542
+  file_list: files.tsv
+  provenance_dir: provenance
+  download_dir: download
+  downloads_record:
+    corpus: openbmi
+    source: gigadb
+    record: "100542"
+    # DataCite record of DOI 10.5524/100542 (rightsList), read 2026-12-07.
+    licence: CC0-1.0
 
   # Preprocessing ---------------------------------------------------------
   # 1000 Hz -> 250 Hz with scipy.signal.decimate, which low-pass filters first.
@@ -22,18 +39,40 @@ builder:
   valid_subjects: [3, 12, 27, 31, 33, 34, 43, 46, 49]
 
   # Build outputs ---------------------------------------------------------
-  # One `.npy` per trial under `epochs/`, plus the manifests. `OPENBMI_OUTPUT`
-  # keeps them outside the recipe.
+  # Everything below is written under `OPENBMI_OUTPUT` (else `<recipe>/data`).
+  # The trials go into one omniio blob, not one file per trial:
+  #   omniio/eeg/openbmi/mi/{blob_*.bin,metadata.parquet,trials.parquet}
+  # Each trial is stored as a 32-bit PCM WAV item divided by its peak absolute
+  # value (PCM holds [-1, 1]); `trials.parquet` keeps that peak, so the
+  # dataset returns the signal in its original unit (microvolts).
   output_env_var: OPENBMI_OUTPUT
   data_path: data
+  omniio:
+    dump_dir: omniio
+    modality_dir: eeg
+    corpus: openbmi
+    subset: mi
+    bit_depth: 32
+    num_workers: 0
   manifest_paths:
     train: manifest/train.tsv
     valid: manifest/valid.tsv
     test: manifest/test.tsv
 
 dataset:
-  # Every split reads its own manifest; nothing is filtered.
-  split_manifest_paths:
-    train: manifest/train.tsv
-    valid: manifest/valid.tsv
-    test: manifest/test.tsv
+  # One row per trial of `$split`: the split manifest (id, subject, label),
+  # joined with the blob's metadata and the per-trial peak. Paths are relative
+  # to the output directory. `length` is the number of samples.
+  default_query: |
+    SELECT m.id,
+           a.path AS eeg_path, a.start_byte AS eeg_start,
+           a.end_byte - a.start_byte AS eeg_size,
+           a.samples AS length,
+           t.peak AS peak,
+           m.label AS label
+    FROM read_csv('manifest/' || $split || '.tsv', delim = '\t', header = false,
+                  columns = {'id': 'VARCHAR', 'subject': 'INTEGER',
+                             'label': 'VARCHAR'}) AS m
+    JOIN read_parquet('omniio/eeg/openbmi/mi/metadata.parquet') AS a USING (id)
+    JOIN read_parquet('omniio/eeg/openbmi/mi/trials.parquet') AS t USING (id)
+    ORDER BY m.id

@@ -1,82 +1,64 @@
-"""OpenBMI dataset implementation backed by TSV manifests."""
+"""OpenBMI dataset: trials selected by SQL from the recipe's omniio blob."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
 from typing import Any
 
 import numpy as np
-from torch.utils.data import Dataset as TorchDataset
 
 from egs3.openbmi.eegcls.dataset.builder import resolve_data_root
+from espnet3.components.data.omniio_dataset import OmniIODataset
+from espnet3.contract import Field
 from espnet3.utils.config_utils import load_config_with_defaults
 
 _CONFIG_RESOURCE = resources.files(__package__).joinpath("config.yaml")
 with resources.as_file(_CONFIG_RESOURCE) as _CONFIG_PATH:
     _CONFIG = load_config_with_defaults(str(_CONFIG_PATH), resolve=False)
-_DATASET_CFG = _CONFIG["dataset"]
-
-_SPLIT_MANIFEST_PATHS: dict[str, str] = {
-    str(split): str(relpath)
-    for split, relpath in _DATASET_CFG["split_manifest_paths"].items()
-}
+DEFAULT_QUERY = str(_CONFIG["dataset"]["default_query"])
+_SPLITS = tuple(str(split) for split in _CONFIG["builder"]["manifest_paths"])
 
 
-@dataclass(frozen=True)
-class ManifestEntry:
-    """One manifest row: utterance id, epoch path, and class label."""
-
-    utt_id: str
-    epoch_path: Path
-    label: str
-
-
-def _read_manifest(manifest_path: Path) -> list[ManifestEntry]:
-    """Read ``utt_id<TAB>epoch_path<TAB>label`` lines as manifest entries."""
-    entries: list[ManifestEntry] = []
-
-    with manifest_path.open("r", encoding="utf-8") as fh:
-        for line in fh:
-            line = line.strip()
-            if not line:
-                continue
-            utt_id, epoch_path, label = line.split("\t", maxsplit=2)
-            entries.append(ManifestEntry(utt_id, Path(epoch_path), label))
-
-    if not entries:
-        raise RuntimeError(f"Manifest is empty: {manifest_path}")
-
-    return entries
-
-
-class OpenBMIDataset(TorchDataset):
+class OpenBMIDataset(OmniIODataset):
     """OpenBMI dataset that returns ``{"eeg", "label"}`` samples.
 
-    The manifests must already exist: this class never builds them, so that
-    each process of a multi-GPU run does not repeat the data preparation. Run
-    the `create_dataset` stage first.
+    ``eeg`` is one trial of shape ``(time, channels)`` in microvolts, as
+    float32; ``label`` is the class name (``left`` or ``right``). The trial
+    is read from the omniio blob, where it is stored divided by its peak,
+    and multiplied back by that peak.
+
+    The blob and manifests must already exist: this class never builds
+    them, so that each process of a multi-GPU run does not repeat the data
+    preparation. Run the `create_dataset` stage first.
 
     Args:
         split: One of ``train``, ``valid``, or ``test``.
-        recipe_dir: Optional recipe root. When omitted, defaults to the
-            current recipe directory inferred from this module.
+        recipe_dir: Optional recipe root, used to find the output directory
+            when ``$OPENBMI_OUTPUT`` is not set. Defaults to this recipe.
+        query: DuckDB query over the output directory; defaults to
+            ``default_query`` in ``dataset/config.yaml``.
 
     Raises:
         ValueError: If ``split`` is unknown.
         FileNotFoundError: If the manifest for ``split`` does not exist.
 
     Examples:
-        >>> dataset = OpenBMIDataset(split="valid")
-        >>> sorted(dataset[0].keys())
+        >>> dataset = OpenBMIDataset(split="valid")  # doctest: +SKIP
+        >>> sorted(dataset[0].keys())  # doctest: +SKIP
         ['eeg', 'label']
     """
 
-    def __init__(self, split: str, recipe_dir: str | Path | None = None) -> None:
+    def __init__(
+        self,
+        split: str,
+        recipe_dir: str | Path | None = None,
+        query: str | None = None,
+    ) -> None:
+        """Check that the split's manifest exists, then index its rows."""
         self.split = str(split)
-        if self.split not in _SPLIT_MANIFEST_PATHS:
-            known = ", ".join(sorted(_SPLIT_MANIFEST_PATHS))
+        if self.split not in _SPLITS:
+            known = ", ".join(sorted(_SPLITS))
             raise ValueError(f"Unknown split '{self.split}'. Expected one of: {known}")
 
         recipe_root = (
@@ -85,22 +67,24 @@ class OpenBMIDataset(TorchDataset):
             else Path(__file__).resolve().parents[1]
         )
         self.data_dir = resolve_data_root(recipe_root)
-
-        manifest_path = self.data_dir / _SPLIT_MANIFEST_PATHS[self.split]
+        manifest_path = self.data_dir / _CONFIG["builder"]["manifest_paths"][self.split]
         if not manifest_path.is_file():
             raise FileNotFoundError(
                 f"Manifest not found: {manifest_path}. "
                 "Run the `create_dataset` stage first."
             )
 
-        self._entries = _read_manifest(manifest_path)
-
-    def __len__(self) -> int:
-        return len(self._entries)
+        super().__init__(
+            query=query or DEFAULT_QUERY,
+            fields={"eeg": "audio", "peak": "number", "label": "text"},
+            params={"split": self.split},
+            dump_root=self.data_dir,
+        )
+        # What an item holds once the peak is applied.
+        self.fields = (Field("eeg", "audio", channels=None), Field("label", "text"))
 
     def __getitem__(self, idx: int) -> dict[str, Any]:
-        entry = self._entries[int(idx)]
-        return {
-            "eeg": np.load(entry.epoch_path).astype(np.float32, copy=False),
-            "label": entry.label,
-        }
+        """Return one trial in its original unit, with its label."""
+        item = super().__getitem__(idx)
+        eeg = np.asarray(item["eeg"], dtype=np.float32) * np.float32(item["peak"])
+        return {"eeg": eeg, "label": item["label"]}

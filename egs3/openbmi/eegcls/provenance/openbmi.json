@@ -1,0 +1,87 @@
+{
+ "checked": "2026-12-07",
+ "input": "https://doi.org/10.5524/100542",
+ "host": "gigadb",
+ "record": "https://gigadb.org/dataset/100542",
+ "doi": "10.5524/100542",
+ "title": "Supporting data for \"EEG Dataset and OpenBMI Toolbox for Three BCI Paradigms: An Investigation into BCI Illiteracy\"",
+ "creators": [
+  "Lee M",
+  "Kwon O",
+  "Kim Y",
+  "Kim H",
+  "Lee Y",
+  "Williamson J",
+  "Fazli S",
+  "Lee S"
+ ],
+ "date": "2019-01-24",
+ "access": "open",
+ "licence_statements": [
+  {
+   "where": "DataCite metadata of DOI 10.5524/100542 (rightsList), https://api.datacite.org/dois/10.5524/100542",
+   "text": "Creative Commons Zero v1.0 Universal (cc0-1.0, https://creativecommons.org/publicdomain/zero/1.0/legalcode)",
+   "cls": "permissive"
+  },
+  {
+   "where": "GigaDB API, dataset image_description, https://gigadb.org/api/dataset/?doi=100542",
+   "text": "EEG License: This work is licensed under a Creative Commons Attribution 4.0 International License Source: Min-ho, Lee Photographer: Min-ho, Lee (the dataset's image 100542.png, not the data)",
+   "cls": "permissive"
+  },
+  {
+   "where": "Data article, Lee et al. 2019, GigaScience 8(5) giz002 (Europe PMC PMC6501944)",
+   "text": "This is an Open Access article distributed under the terms of the Creative Commons Attribution License (http://creativecommons.org/licenses/by/4.0/) (the article)",
+   "cls": "permissive"
+  },
+  {
+   "where": "Data article, section 'Availability of source code and requirements'",
+   "text": "License: GPL 3.0 (the OpenBMI MATLAB toolbox, OpenBMI-master.zip; not downloaded by this recipe)",
+   "cls": "copyleft"
+  }
+ ],
+ "licence_classes": [
+  "permissive"
+ ],
+ "conflict": false,
+ "no_licence": false,
+ "upstream_mentions": [],
+ "content_mentions": [
+  "Data article: 54 participants, EEG for motor-imagery, ERP and SSVEP paradigms over two sessions; subjects are numbered s1-s54.",
+  "Data article, Ethical Approval: 'This study was reviewed and approved by the Korea University Institutional Review Board (1040548-KUIRB-16-159-A-2), and written informed consent was obtained from all participants before the experiments.'"
+ ],
+ "access_mentions": [],
+ "related_identifiers": [
+  "10.1093/gigascience/giz002",
+  "https://github.com/PatternRecognition/OpenBMI"
+ ],
+ "text_files_read": [
+  "readme.txt (record root; describes the files, states no licence)"
+ ],
+ "keys": [
+  "doi:10.5524/100542",
+  "prefix:https://s3.ap-northeast-1.wasabisys.com/gigadb-datasets/live/pub/10.5524/100001_101000/100542/"
+ ],
+ "file_urls": [],
+ "verdict": "",
+ "verdict_reason": "",
+ "decided_by": "",
+ "redistribution": "",
+ "redistribution_reason": "",
+ "redistribution_conditions": [],
+ "redistribution_by": "",
+ "traced_upstream": [
+  "GigaDB 100542 -> the authors' own EEG recordings of 54 participants at Korea University (data article, Data Description and Ethical Approval): CC0 1.0 per the DOI's DataCite record"
+ ],
+ "pages_opened": [
+  "https://api.datacite.org/dois/10.5524/100542",
+  "https://gigadb.org/api/dataset/?doi=100542",
+  "https://gigadb.org/api/file/?doi=100542",
+  "https://s3.ap-northeast-1.wasabisys.com/gigadb-datasets/live/pub/10.5524/100001_101000/100542/readme.txt",
+  "https://academic.oup.com/gigascience/article/8/5/giz002/5304369",
+  "https://www.ebi.ac.uk/europepmc/webservices/rest/PMC6501944/fullTextXML"
+ ],
+ "notes": [
+  "gigadb.org/dataset/100542 and gigadb.org/site/term render with JavaScript; their text could not be read, so GigaDB's own terms page is not in this sheet.",
+  "Written by hand on 2026-12-07 (provenance_check.py collect was not run); fields follow the tool's sheet format."
+ ]
+}

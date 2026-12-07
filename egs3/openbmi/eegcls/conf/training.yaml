@@ -1,7 +1,7 @@
 ##########################################################
 #                    TRAINING SETTING                    #
 ##########################################################
-# Quick usage (three separate commands; see readme.md for why):
+# Quick usage (three separate commands; see README.md for why):
 #   python run.py --stages create_dataset prepare_labels collect_stats \
 #       --training_config conf/training.yaml
 #   python run.py --stages train --training_config conf/training.yaml
