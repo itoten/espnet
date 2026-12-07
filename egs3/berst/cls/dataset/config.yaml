@@ -1,21 +1,32 @@
 builder:
   # Source layout ---------------------------------------------------------
-  # `berst-data/<train|validation|test>/{metadata.csv,audio/<recording>/final/<chunk>.wav}`.
-  # The clips are the speech segments cut from the actors' raw recordings.
+  # The parquet shards of the release, kept as published and read without
+  # writing the clips out. Each row holds one clip (`audio.bytes`, WAV) with its
+  # `audio_id` (the recording), `audio.path` (the chunk) and metadata. The clips
+  # are the speech segments cut from the actors' raw recordings. Point `BERST`
+  # at a directory holding `data/*.parquet`, or let the recipe download them
+  # into `<recipe_dir>/download`.
   source_env_var: BERST
   dataset_path: download
-  metadata_name: metadata.csv
-  split_dirs:
-    train: berst-data/train
-    valid: berst-data/validation
-    test: berst-data/test
+  split_shards:
+    train:
+      - data/train-00000-of-00002.parquet
+      - data/train-00001-of-00002.parquet
+    valid:
+      - data/validation-00000-of-00001.parquet
+    test:
+      - data/test-00000-of-00001.parquet
 
   # Download --------------------------------------------------------------
   # Hugging Face dataset Rosie-Lab/BERSt (CC BY 4.0, no login), pinned
-  # commit. The 4,523 clips are 1.27 GB; each is fetched on its own.
+  # commit. The four shards are 1.06 GB; the sha256 values are the LFS object
+  # ids of that commit.
   base_url: https://huggingface.co/datasets/Rosie-Lab/BERSt/resolve/fed35c477427cff44206464b7f85e68d1fc99062
-  download_workers: 8
-  download_retries: 5
+  shard_sha256:
+    data/train-00000-of-00002.parquet: ae0a26f8cb9ee4b4653f3d15240ec50d067fe653e43334894284a16fb154a206
+    data/train-00001-of-00002.parquet: b67800f5dfb54c067184d8dc8567c22c99c0dc4c13ecec21f39892ba2c8eac3a
+    data/validation-00000-of-00001.parquet: 733e61551eaffc648bfb86c0d46d129bc0676548534496052efa6072303179d2
+    data/test-00000-of-00001.parquet: f68cdfde5e5003f1c457f0a2d651300647b5c6031dd9487b4124ae200a86a976
 
   # Labels ----------------------------------------------------------------
   # The `affect` column (the emotion the actor was asked to portray) to

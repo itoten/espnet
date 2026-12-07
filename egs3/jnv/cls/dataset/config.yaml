@@ -1,19 +1,20 @@
 builder:
   # Source layout ---------------------------------------------------------
-  # `JNV/<F1|F2|M1|M2>/<speaker>_<emotion>_<id>_<R|F>.wav`. The emotion is the
-  # intended (prompted) one.
+  # The published zip is kept as it is and read without extracting it. Its
+  # recordings are `JNV/<F1|F2|M1|M2>/<speaker>_<emotion>_<id>_<R|F>.wav`; the
+  # emotion is the intended (prompted) one. Point `JNV` at the directory holding
+  # `archive_name`, or let the recipe download it into `<recipe_dir>/download`.
   source_env_var: JNV
   dataset_path: download
 
   # Download --------------------------------------------------------------
   # CC BY-SA 4.0, 326 MB zip from the author's site (no login). Only the wav
-  # files are kept.
+  # files are read.
   archive_url: https://ss-takashi.sakura.ne.jp/corpus/jnv/jnv_corpus_ver3.zip
   archive_name: jnv_corpus_ver3.zip
   archive_bytes: 325502055
-  # Fewer files means an interrupted extraction.
+  # Fewer wav files means a damaged download.
   expected_files: 420
-  remove_archive: true
 
   # Labels ----------------------------------------------------------------
   # The emotion in the file name to manifest label.

@@ -10,8 +10,10 @@ is `disgusted`/`surprised`).
 reading the same 300 sentences eight times over, once per label; three of the
 eight (`drunk`, `sleepy`, `whisper`) are speaking styles rather than emotions.
 The label comes from the directory name. The audio is 22.05 kHz, so
-`create_dataset` resamples it to 16 kHz. `THORSTEN` points at an existing
-corpus tree, or where to download it to.
+`create_dataset` resamples it to 16 kHz, reading the recordings straight from
+the published archive (`thorsten-emotional_v02.tgz`, kept as downloaded and not
+extracted). `THORSTEN` points at the directory holding that archive, or where
+to download it to.
 
 One speaker, so a speaker-independent split cannot be built and scores from
 this recipe are speaker-dependent. The split works on sentences instead: all

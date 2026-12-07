@@ -1,13 +1,15 @@
 builder:
   # Source layout ---------------------------------------------------------
-  # One directory per emotion, holding 22.05 kHz mono WAV named after a hash of
-  # the sentence, plus a pipe-separated table mapping each hash to its German
-  # text. The same 300 hashes appear under every emotion: one speaker read the
-  # same sentences eight times over. Point `THORSTEN` at a directory holding
-  # those folders, or let the recipe download into `<recipe_dir>/download`.
+  # The published archive is kept as it is and read without extracting it.
+  # Inside, one directory per emotion holds 22.05 kHz mono WAV named after a
+  # hash of the sentence, plus a pipe-separated table mapping each hash to its
+  # German text. The same 300 hashes appear under every emotion: one speaker
+  # read the same sentences eight times over. Point `THORSTEN` at the directory
+  # holding `archive_name`, or let the recipe download it into
+  # `<recipe_dir>/download`.
   source_env_var: THORSTEN
   dataset_path: download
-  # The archive unpacks into this subdirectory; both layouts are accepted.
+  # Top-level directory of the archive's members.
   archive_subdir: thorsten-emotional_v02
   metadata_name: thorsten-emotional-metadata.csv
   csv_delimiter: "|"
@@ -21,7 +23,6 @@ builder:
   base_url: https://openslr.trmal.net/resources/110/
   archive_name: thorsten-emotional_v02.tgz
   archive_md5: f19585f3759c6d026757c46024a37aa4
-  remove_archive: true
 
   # Labels ----------------------------------------------------------------
   # The directory names, used as they are. Three of the eight are speaking

@@ -38,7 +38,7 @@ link between phrase and emotion, not only of prosody.
 Two environment variables control where the data lives. Both are optional and
 default to `download/` and `data/` under the recipe.
 
-- `JNV` — the directory holding the extracted `JNV/` directory, or where to download it to
+- `JNV` — the directory holding `jnv_corpus_ver3.zip` (kept as downloaded, not extracted), or where to download it to
 - `JNV_OUTPUT` — where the converted audio and manifests are written
 
 ## The data
@@ -87,7 +87,8 @@ The release contains `file_rating_scale.csv`, `file_authenticity.csv` and `file_
 ## Download
 
 `prepare_source` downloads `jnv_corpus_ver3.zip` (326 MB, byte size checked; the
-site publishes no checksum) from the author's site and extracts the wav files.
+site publishes no checksum) from the author's site and keeps it as it is;
+`create_dataset` reads the wav files straight from the zip.
 Measured on one run: about 66 seconds to download; `create_dataset`,
 `remove_long_short` and `prepare_labels` together took about 44 seconds.
 

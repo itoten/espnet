@@ -116,15 +116,18 @@ The authors are Paige Tuttösí et al.; please cite their paper:
 Two environment variables control where the data lives. Both are optional and
 default to `download/` and `data/` under the recipe.
 
-- `BERST` — the directory holding `berst-data/{train,validation,test}/`, or where to download them to
+- `BERST` — the directory holding `data/*.parquet` of the release (the four shards, kept as downloaded), or where to download them to
 - `BERST_OUTPUT` — where the converted audio and manifests are written
 
 ## Download
 
-`prepare_source` fetches the three `metadata.csv` files and each listed clip (1.27 GB
-in total) with 8 parallel connections. Measured on one run: about 14.5 minutes to download, then
-about 4 minutes to convert, so `create_dataset` took 1,107 seconds;
-`remove_long_short` and `prepare_labels` together about 18 seconds.
+`prepare_source` fetches the four parquet shards of the pinned commit (1.06 GB,
+checked against their SHA-256) and keeps them as published; `create_dataset`
+reads the clips straight from the shards. The timings below were measured with
+an earlier version that fetched each clip on its own (about 14.5 minutes to
+download, then about 4 minutes to convert, so `create_dataset` took 1,107
+seconds); `remove_long_short` and `prepare_labels` together took about 18
+seconds.
 
 ## Splits
 
