@@ -37,6 +37,11 @@
    "where": "Data article, section 'Availability of source code and requirements'",
    "text": "License: GPL 3.0 (the OpenBMI MATLAB toolbox, OpenBMI-master.zip; not downloaded by this recipe)",
    "cls": "copyleft"
+  },
+  {
+   "where": "GigaScience editorial policies, 'Availability of Data and Materials' > 'Supporting Data', https://academic.oup.com/gigascience/pages/editorial_policies_and_reporting_standards",
+   "text": "Should the manuscript be approved for publication, the accompanying datasets must be accessible by any researcher wishing to use them under a Creative Commons CC0 waiver (journal requirement for data accompanying its articles; exceptions only for data with specific legal restrictions)",
+   "cls": "permissive"
   }
  ],
  "licence_classes": [
@@ -73,15 +78,17 @@
   "GigaDB 100542 -> the authors' own EEG recordings of 54 participants at Korea University (data article, Data Description and Ethical Approval): CC0 1.0 per the DOI's DataCite record"
  ],
  "pages_opened": [
+  "https://academic.oup.com/gigascience/article/8/5/giz002/5304369",
+  "https://academic.oup.com/gigascience/pages/editorial_policies_and_reporting_standards",
   "https://api.datacite.org/dois/10.5524/100542",
   "https://gigadb.org/api/dataset/?doi=100542",
   "https://gigadb.org/api/file/?doi=100542",
   "https://s3.ap-northeast-1.wasabisys.com/gigadb-datasets/live/pub/10.5524/100001_101000/100542/readme.txt",
-  "https://academic.oup.com/gigascience/article/8/5/giz002/5304369",
   "https://www.ebi.ac.uk/europepmc/webservices/rest/PMC6501944/fullTextXML"
  ],
  "notes": [
   "gigadb.org/dataset/100542 and gigadb.org/site/term render with JavaScript; their text could not be read, so GigaDB's own terms page is not in this sheet.",
-  "Written by hand on 2026-12-07 (provenance_check.py collect was not run); fields follow the tool's sheet format."
+  "Written by hand on 2026-12-07 (provenance_check.py collect was not run); fields follow the tool's sheet format.",
+  "The dataset page https://gigadb.org/dataset/100542 shows no licence (checked in a browser by the user, 2026-12-07), and readme.txt states none. CC0 rests on the DOI's DataCite record (registered by GigaDB) and the journal's CC0 requirement for accompanying data."
  ]
 }
