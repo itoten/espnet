@@ -14,6 +14,13 @@ Example:
     >>> wavs = [n for n in list_archive_members(archive) if n.endswith(".wav")]
     >>> for name, data in iter_archive_members(archive, wavs):
     ...     print(name, len(data))
+
+Corpora published as many loose files are packed into one uncompressed tar with
+``pack_directory_to_tar`` and then read with the same helpers.
+
+ESPnet has no reader for members of a published zip or tar:
+``espnet3.utils.download_utils`` only downloads and extracts tar.gz, and
+``espnet2.fileio.omniio_audio`` reads Omni-IO archives only.
 """
 
 from __future__ import annotations
@@ -131,3 +138,43 @@ def read_archive_member(archive_path: Path, name: str) -> bytes:
     for _name, data in iter_archive_members(archive_path, [name]):
         return data
     raise ValueError(f"{name} not found in {Path(archive_path).name}")
+
+
+def pack_directory_to_tar(source_dir: Path, tar_path: Path) -> list[str]:
+    """Pack every regular file under a directory into one uncompressed tar.
+
+    For corpora published as many loose files (for example a Hugging Face
+    repository of single wav files): keeping them as one archive avoids one
+    inode per utterance on shared storage. Members are named by their path
+    relative to ``source_dir`` and added in sorted order, so the same files
+    always give the same member list. The tar is written to ``<tar_path>.part``
+    and renamed when complete, so an interrupted run leaves no half archive
+    under the final name.
+
+    Args:
+        source_dir (Path): Directory holding the downloaded files.
+        tar_path (Path): The ``.tar`` file to write.
+
+    Returns:
+        list[str]: Member names, in the order they were added.
+
+    Raises:
+        FileNotFoundError: If ``source_dir`` is not a directory.
+        ValueError: If ``source_dir`` holds no regular files.
+    """
+    source_dir, tar_path = Path(source_dir), Path(tar_path)
+    if not source_dir.is_dir():
+        raise FileNotFoundError(f"Directory not found: {source_dir}")
+    files = sorted(
+        p for p in source_dir.rglob("*") if p.is_file() and not p.is_symlink()
+    )
+    if not files:
+        raise ValueError(f"No files to pack under {source_dir}")
+    names = [p.relative_to(source_dir).as_posix() for p in files]
+    tar_path.parent.mkdir(parents=True, exist_ok=True)
+    part = tar_path.with_name(tar_path.name + ".part")
+    with tarfile.open(part, "w", format=tarfile.PAX_FORMAT) as tar:
+        for path, name in zip(files, names):
+            tar.add(path, arcname=name, recursive=False)
+    part.replace(tar_path)
+    return names

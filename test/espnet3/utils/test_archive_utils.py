@@ -8,6 +8,7 @@ import pytest
 from espnet3.utils.archive_utils import (
     iter_archive_members,
     list_archive_members,
+    pack_directory_to_tar,
     read_archive_member,
 )
 
@@ -77,3 +78,24 @@ def test_non_archive_raises(tmp_path: Path):
     path.write_bytes(b"not an archive")
     with pytest.raises(ValueError, match="neither a zip nor a tar"):
         list_archive_members(path)
+
+
+def test_pack_directory_to_tar_round_trip(tmp_path: Path):
+    src = tmp_path / "src"
+    (src / "b").mkdir(parents=True)
+    (src / "b" / "y.wav").write_bytes(b"yy")
+    (src / "x.wav").write_bytes(b"xx")
+    tar_path = tmp_path / "out" / "corpus_001.tar"
+    names = pack_directory_to_tar(src, tar_path)
+    assert names == ["b/y.wav", "x.wav"]
+    assert not tar_path.with_name("corpus_001.tar.part").exists()
+    assert list_archive_members(tar_path) == names
+    assert read_archive_member(tar_path, "x.wav") == b"xx"
+
+
+def test_pack_directory_to_tar_empty_raises(tmp_path: Path):
+    (tmp_path / "empty").mkdir()
+    with pytest.raises(ValueError, match="No files"):
+        pack_directory_to_tar(tmp_path / "empty", tmp_path / "a.tar")
+    with pytest.raises(FileNotFoundError):
+        pack_directory_to_tar(tmp_path / "missing", tmp_path / "a.tar")
