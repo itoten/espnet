@@ -27,7 +27,9 @@ files, about 65 GB, plus the record's `readme.txt`. Each file holds a train and
 a test phase of 100 trials, so every subject has 400 trials. Each trial is 62
 channels at 1000 Hz. `dataset/files.tsv` lists the files and the sizes GigaDB
 gives for them; each task fetches only the files whose name ends with its
-`file_suffix` (`dataset/mi/config.yaml`), plus `readme.txt`.
+`file_suffix` (`dataset/mi/config.yaml`), plus `readme.txt`. The list also
+holds the 108 ERP files (about 100 GB) and the 108 SSVEP files (about 60 GB)
+for the tasks to come.
 
 The DataCite record of the DOI gives the data as CC0 1.0. The data article is
 CC BY 4.0; the OpenBMI toolbox (not downloaded) is GPL 3.0. The recordings
