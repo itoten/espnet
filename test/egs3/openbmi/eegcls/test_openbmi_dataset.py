@@ -13,13 +13,10 @@ pytest.importorskip("duckdb")
 import egs3.openbmi.eegcls.dataset as default_package  # noqa: E402
 from egs3.openbmi.eegcls.dataset import mi as mi_package  # noqa: E402
 from egs3.openbmi.eegcls.dataset import source as source_module  # noqa: E402
-from egs3.openbmi.eegcls.dataset.mi import builder as mi_builder  # noqa: E402
-from egs3.openbmi.eegcls.dataset.mi.builder import (  # noqa: E402
-    OpenBMIMIBuilder,
-    make_utt_id,
-    read_trials,
-    source_relpath,
-)
+from egs3.openbmi.eegcls.dataset import task as task_module  # noqa: E402
+from egs3.openbmi.eegcls.dataset.erp import Dataset as ERPDataset  # noqa: E402
+from egs3.openbmi.eegcls.dataset.erp import DatasetBuilder as ERPBuilder  # noqa: E402
+from egs3.openbmi.eegcls.dataset.mi.builder import OpenBMIMIBuilder  # noqa: E402
 from egs3.openbmi.eegcls.dataset.mi.dataset import OpenBMIMIDataset  # noqa: E402
 from egs3.openbmi.eegcls.dataset.source import (  # noqa: E402
     DOWNLOADS_COLUMNS,
@@ -27,30 +24,42 @@ from egs3.openbmi.eegcls.dataset.source import (  # noqa: E402
     check_provenance,
     compute_peak,
     fetch_into_archives,
+    make_source_relpath,
     make_url,
     read_downloads_record,
     read_file_list,
     write_downloads_record,
 )
+from egs3.openbmi.eegcls.dataset.ssvep import (  # noqa: E402
+    DatasetBuilder as SSVEPBuilder,
+)
+from egs3.openbmi.eegcls.dataset.task import make_utt_id, read_trials  # noqa: E402
+
+
+def source_relpath(subject, session, suffix="_EEG_MI.mat"):
+    return make_source_relpath(subject, session, suffix)
+
 
 _NUM_CHANNELS = 3
 _NUM_TRIALS = 2
 _RATE = 1000
 
 
-def _write_mat(path: Path, seed: int) -> None:
-    """Write a small `.mat` file shaped like an OpenBMI motor-imagery file."""
+def _write_mat(
+    path: Path, seed: int, task: str = "MI", names=("right", "left")
+) -> None:
+    """Write a small `.mat` file shaped like an OpenBMI task file."""
     rng = np.random.default_rng(seed)
     path.parent.mkdir(parents=True, exist_ok=True)
-    classes = np.empty((2, 2), dtype=object)
-    classes[0, 0], classes[0, 1] = "1", "right"
-    classes[1, 0], classes[1, 1] = "2", "left"
+    classes = np.empty((len(names), 2), dtype=object)
+    for i, name in enumerate(names):
+        classes[i, 0], classes[i, 1] = str(i + 1), name
     chan = np.empty((1, _NUM_CHANNELS), dtype=object)
     for i in range(_NUM_CHANNELS):
         chan[0, i] = f"C{i}"
     structs = {}
     for phase in ("train", "test"):
-        structs[f"EEG_MI_{phase}"] = {
+        structs[f"EEG_{task}_{phase}"] = {
             # (time, trials, channels) in microvolts
             "smt": rng.normal(scale=50.0, size=(400, _NUM_TRIALS, _NUM_CHANNELS)),
             "y_dec": np.array([[1, 2]]),
@@ -132,7 +141,7 @@ def test_downloads_record_with_other_columns_is_rejected(tmp_path):
 def test_read_trials_decimates_and_reads_labels(tmp_path):
     mat_path = tmp_path / "a.mat"
     _write_mat(mat_path, seed=0)
-    trials, labels, channels, rate = read_trials(mat_path, "train")
+    trials, labels, channels, rate = read_trials(mat_path, "EEG_MI_train", 4)
     assert trials.shape == (_NUM_TRIALS, 100, _NUM_CHANNELS)
     assert trials.dtype == np.float32
     assert labels == ["right", "left"]
@@ -188,7 +197,7 @@ def test_build_writes_a_blob_the_dataset_reads_back(tmp_path, monkeypatch):
                 corpus / "ARCHIVES" / source_relpath(subject, session),
                 seed=subject * 10 + session,
             )
-    monkeypatch.setattr(mi_builder, "NUM_SUBJECTS", 2)
+    monkeypatch.setattr(task_module, "NUM_SUBJECTS", 2)
     monkeypatch.setitem(source_module._CFG, "test_subjects", [2])
     monkeypatch.setitem(source_module._CFG, "valid_subjects", [])
     monkeypatch.setenv("OPENBMI_OUTPUT", str(output))
@@ -213,7 +222,7 @@ def test_build_writes_a_blob_the_dataset_reads_back(tmp_path, monkeypatch):
 
     # The first sorted id is s02_sess1_test_000: compare with the source.
     expected, labels, _, _ = read_trials(
-        corpus / "ARCHIVES" / source_relpath(2, 1), "test"
+        corpus / "ARCHIVES" / source_relpath(2, 1), "EEG_MI_test", 4
     )
     np.testing.assert_allclose(item["eeg"], expected[0], rtol=1e-5, atol=1e-6)
     assert item["label"] == labels[0]
@@ -228,3 +237,44 @@ def test_dataset_without_manifest_points_to_create_dataset(tmp_path, monkeypatch
 def test_dataset_rejects_an_unknown_split():
     with pytest.raises(ValueError, match="Unknown split"):
         OpenBMIMIDataset(split="dev")
+
+
+@pytest.mark.parametrize(
+    "builder_cls,dataset_cls,task,names,subset",
+    [
+        (ERPBuilder, ERPDataset, "ERP", ("target", "nontarget"), "erp"),
+        (SSVEPBuilder, None, "SSVEP", ("up", "left", "right", "down"), "ssvep"),
+    ],
+)
+def test_other_tasks_build_their_own_blob(
+    tmp_path, monkeypatch, builder_cls, dataset_cls, task, names, subset
+):
+    corpus, output = tmp_path / "openbmi", tmp_path / "out"
+    suffix = f"_EEG_{task}.mat"
+    for subject in (1, 2):
+        for session in (1, 2):
+            _write_mat(
+                corpus / "ARCHIVES" / source_relpath(subject, session, suffix),
+                seed=subject * 10 + session,
+                task=task,
+                names=names,
+            )
+    monkeypatch.setattr(task_module, "NUM_SUBJECTS", 2)
+    monkeypatch.setitem(source_module._CFG, "test_subjects", [2])
+    monkeypatch.setitem(source_module._CFG, "valid_subjects", [])
+    monkeypatch.setenv("OPENBMI_OUTPUT", str(output))
+
+    builder = builder_cls()
+    assert builder.file_suffix == suffix
+    builder.build(tmp_path, source_dir=corpus)
+    assert builder.is_built(tmp_path)
+    assert (output / "manifest" / subset / "test.tsv").is_file()
+    assert (output / "omniio" / "eeg" / "openbmi" / subset / "trials.parquet").is_file()
+    assert {f.relpath for f in builder.list_task_files()} >= {
+        "readme.txt",
+        source_relpath(54, 2, suffix),
+    }
+    if dataset_cls is not None:
+        item = dataset_cls(split="test", recipe_dir=tmp_path)[0]
+        assert item["label"] in names
+        assert item["eeg"].shape == (100, _NUM_CHANNELS)

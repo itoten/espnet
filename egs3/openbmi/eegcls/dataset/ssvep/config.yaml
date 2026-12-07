@@ -1,0 +1,37 @@
+# SSVEP: each 4-second trial is gazing at one of four targets flickering at
+# different rates: `up`, `left`, `right` or `down`.
+# The corpus-wide settings (source, download, split, outputs) are in
+# `dataset/config.yaml`.
+builder:
+  # Files of this task in `files.tsv`, by the end of their name.
+  file_suffix: _EEG_SSVEP.mat
+
+  # 1000 Hz -> 250 Hz with scipy.signal.decimate, which low-pass filters first.
+  # Nothing else is applied: no band-pass, no normalisation.
+  decimate_factor: 4
+
+  # Under the output directory.
+  blob_subset: ssvep
+  manifest_paths:
+    train: manifest/ssvep/train.tsv
+    valid: manifest/ssvep/valid.tsv
+    test: manifest/ssvep/test.tsv
+
+dataset:
+  # One row per trial of `$split`: the split manifest (id, subject, label),
+  # joined with the blob's metadata and the per-trial peak. Paths are relative
+  # to the output directory. `length` is the number of samples.
+  default_query: |
+    SELECT m.id,
+           a.path AS eeg_path, a.start_byte AS eeg_start,
+           a.end_byte - a.start_byte AS eeg_size,
+           a.samples AS length,
+           t.peak AS peak,
+           m.label AS label
+    FROM read_csv('manifest/ssvep/' || $split || '.tsv', delim = '\t',
+                  header = false,
+                  columns = {'id': 'VARCHAR', 'subject': 'INTEGER',
+                             'label': 'VARCHAR'}) AS m
+    JOIN read_parquet('omniio/eeg/openbmi/ssvep/metadata.parquet') AS a USING (id)
+    JOIN read_parquet('omniio/eeg/openbmi/ssvep/trials.parquet') AS t USING (id)
+    ORDER BY m.id

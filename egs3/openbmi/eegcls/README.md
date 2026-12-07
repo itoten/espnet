@@ -8,14 +8,20 @@ imagery with the `eegcls` system: a [braindecode](https://braindecode.org/)
 
 The record also holds an ERP (P300 speller) and an SSVEP task from the same
 subjects. Each task has its own dataset package under `dataset/` and its own
-configs under `conf/`; only motor imagery (MI) is implemented so far.
+configs under `conf/`. ERP and SSVEP have their dataset packages (0.8 s and
+4 s from the stimulus, `smt` of the files, decimated to 250 Hz) but no configs
+yet.
 
 | task | dataset (`data_src`) | configs |
 |---|---|---|
 | MI | `egs3.openbmi.eegcls.dataset.mi` | `conf/{training,inference,metrics}_mi.yaml` |
+| ERP | `egs3.openbmi.eegcls.dataset.erp` | not yet |
+| SSVEP | `egs3.openbmi.eegcls.dataset.ssvep` | not yet |
 
 `dataset/source.py` and `dataset/config.yaml` hold what the tasks share: the
-download, the record of the files, the split and the output layout. The
+download, the record of the files, the split and the output layout;
+`dataset/task.py` reads a task's trials and builds its blob, so a task package
+only holds its `config.yaml`. The
 package `egs3.openbmi.eegcls.dataset` itself re-exports the MI task.
 
 ## Data Preparation

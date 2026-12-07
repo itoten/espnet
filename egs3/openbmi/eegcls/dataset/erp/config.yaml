@@ -1,0 +1,39 @@
+# Event-related potential (ERP, P300 speller): each trial is 0.8 s from one
+# flash of a 6x6 character matrix, `target` (the attended character) or
+# `nontarget`; about 1:5. The paper cuts -200 to 800 ms; the files hold 0-800 ms
+# (`smt`), which is used as is.
+# The corpus-wide settings (source, download, split, outputs) are in
+# `dataset/config.yaml`.
+builder:
+  # Files of this task in `files.tsv`, by the end of their name.
+  file_suffix: _EEG_ERP.mat
+
+  # 1000 Hz -> 250 Hz with scipy.signal.decimate, which low-pass filters first.
+  # Nothing else is applied: no band-pass, no normalisation.
+  decimate_factor: 4
+
+  # Under the output directory.
+  blob_subset: erp
+  manifest_paths:
+    train: manifest/erp/train.tsv
+    valid: manifest/erp/valid.tsv
+    test: manifest/erp/test.tsv
+
+dataset:
+  # One row per trial of `$split`: the split manifest (id, subject, label),
+  # joined with the blob's metadata and the per-trial peak. Paths are relative
+  # to the output directory. `length` is the number of samples.
+  default_query: |
+    SELECT m.id,
+           a.path AS eeg_path, a.start_byte AS eeg_start,
+           a.end_byte - a.start_byte AS eeg_size,
+           a.samples AS length,
+           t.peak AS peak,
+           m.label AS label
+    FROM read_csv('manifest/erp/' || $split || '.tsv', delim = '\t',
+                  header = false,
+                  columns = {'id': 'VARCHAR', 'subject': 'INTEGER',
+                             'label': 'VARCHAR'}) AS m
+    JOIN read_parquet('omniio/eeg/openbmi/erp/metadata.parquet') AS a USING (id)
+    JOIN read_parquet('omniio/eeg/openbmi/erp/trials.parquet') AS t USING (id)
+    ORDER BY m.id
