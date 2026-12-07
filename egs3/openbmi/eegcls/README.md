@@ -6,15 +6,28 @@ Classifies each 4-second EEG trial of the OpenBMI motor-imagery task
 imagery with the `eegcls` system: a [braindecode](https://braindecode.org/)
 `Deep4Net` trained from scratch.
 
+The record also holds an ERP (P300 speller) and an SSVEP task from the same
+subjects. Each task has its own dataset package under `dataset/` and its own
+configs under `conf/`; only motor imagery (MI) is implemented so far.
+
+| task | dataset (`data_src`) | configs |
+|---|---|---|
+| MI | `egs3.openbmi.eegcls.dataset.mi` | `conf/{training,inference,metrics}_mi.yaml` |
+
+`dataset/source.py` and `dataset/config.yaml` hold what the tasks share: the
+download, the record of the files, the split and the output layout. The
+package `egs3.openbmi.eegcls.dataset` itself re-exports the MI task.
+
 ## Data Preparation
 
 ### Source and licence
 
-Only the motor-imagery files are used: 54 subjects x 2 sessions, 108 `.mat`
+The MI task uses the motor-imagery files: 54 subjects x 2 sessions, 108 `.mat`
 files, about 65 GB, plus the record's `readme.txt`. Each file holds a train and
 a test phase of 100 trials, so every subject has 400 trials. Each trial is 62
 channels at 1000 Hz. `dataset/files.tsv` lists the files and the sizes GigaDB
-gives for them.
+gives for them; each task fetches only the files whose name ends with its
+`file_suffix` (`dataset/mi/config.yaml`), plus `readme.txt`.
 
 The DataCite record of the DOI gives the data as CC0 1.0. The data article is
 CC BY 4.0; the OpenBMI toolbox (not downloaded) is GPL 3.0. The recordings
@@ -41,10 +54,11 @@ python3 data-provenance-check/plugin/scripts/provenance_check.py verdict \
 
 Each file is fetched into `${OPENBMI_OUTPUT}/download/`, checked against the
 server's Content-Length, copied into `ARCHIVES/`, and read back (the checksum
-of the copy must match the download, and the `.mat` file must list
-`EEG_MI_train` and `EEG_MI_test`). The downloaded copy is then removed. Every
+of the copy must match the download, and the `.mat` file must list the
+task's train and test structs, e.g. `EEG_MI_train` and `EEG_MI_test`). The downloaded copy is then removed. Every
 file gets one row in `ARCHIVES/DOWNLOADS.tsv` with the columns
-`corpus source record name url size checksum licence result date`; `result` is
+`corpus source record name url size checksum licence result date`; rows of
+the other tasks' files are kept. `result` is
 `ok`, `ok (present)` for a file that was already there, or the error. GigaDB
 publishes no checksums, so the MD5 recorded is the one computed on download.
 A download is not resumed: an interrupted file is fetched again from the
@@ -53,7 +67,7 @@ start.
 ### Build (`build`)
 
 `OPENBMI_OUTPUT` sets where everything is written (default: `./data`).
-`build` reads each trial directly from the `.mat` files, decimates it to 250 Hz
+The MI `build` reads each trial directly from the `.mat` files, decimates it to 250 Hz
 (`scipy.signal.decimate`, which low-pass filters first) and writes all 21,600
 trials into one [omniio](https://pypi.org/project/omniio/) blob, not one file
 per trial:
@@ -62,7 +76,8 @@ per trial:
 ${OPENBMI_OUTPUT}/
   omniio/eeg/openbmi/mi/blob_*.bin, metadata.parquet  # trials, (1000, 62) each
   omniio/eeg/openbmi/mi/trials.parquet  # subject, session, phase, label, peak, channels
-  manifest/{train,valid,test}.tsv       # id, subject, label
+  manifest/mi/{train,valid,test}.tsv    # id, subject, label
+  mi/token_list                         # written by prepare_labels
 ```
 
 Each trial is stored as a 32-bit PCM WAV item divided by its peak absolute
@@ -73,10 +88,11 @@ normalisation. The output takes about 5.4 GB.
 
 ### Split
 
-The split is fixed and speaker independent. It is fold 0 of a
+The split is fixed and subject independent, the same for every task
+(`dataset/config.yaml`). It is fold 0 of a
 leave-one-subject-out run with the subjects shuffled by seed 0.
 
-| split | subjects | trials |
+| split | subjects | MI trials |
 |---|---|---|
 | train | the other 44 | 17600 |
 | valid | 3, 12, 27, 31, 33, 34, 43, 46, 49 | 3600 |
@@ -96,16 +112,16 @@ export OPENBMI=/path/to/openbmi OPENBMI_OUTPUT=/path/to/output
 
 # 1) Download, build the blob and manifests, label list, statistics
 python run.py --stages create_dataset prepare_labels collect_stats \
-    --training_config conf/training.yaml
+    --training_config conf/training_mi.yaml
 
 # 2) Train
-python run.py --stages train --training_config conf/training.yaml
+python run.py --stages train --training_config conf/training_mi.yaml
 
 # 3) Infer and score
 python run.py --stages infer measure \
-    --training_config conf/training.yaml \
-    --inference_config conf/inference.yaml \
-    --metrics_config conf/metrics.yaml
+    --training_config conf/training_mi.yaml \
+    --inference_config conf/inference_mi.yaml \
+    --metrics_config conf/metrics_mi.yaml
 ```
 
 `NUM_DEVICE` sets the number of GPUs. Training that is slow on a many-core
@@ -113,9 +129,9 @@ machine may be thread oversubscription: try `OMP_NUM_THREADS=1`.
 
 ## Results
 
-### Deep4Net, fixed split
+### MI: Deep4Net, fixed split
 
-Configs: `conf/training.yaml`, `conf/inference.yaml`, `conf/metrics.yaml`.
+Configs: `conf/training_mi.yaml`, `conf/inference_mi.yaml`, `conf/metrics_mi.yaml`.
 
 | setting | GPUs | epochs | WA (%) | UA (%) | MacroF1 (%) |
 |---|---|---|---|---|---|

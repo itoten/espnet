@@ -1,16 +1,16 @@
-"""OpenBMI dataset builder.
+"""What every OpenBMI task shares: the corpus files, the split, the outputs.
 
-``create_dataset`` runs the two halves of :class:`OpenBMIBuilder`:
+Each task package (``dataset/mi``, ...) builds on :class:`OpenBMISourceBuilder`:
 
-1. ``prepare_source`` makes the motor-imagery `.mat` files available under
+1. ``prepare_source`` makes the task's `.mat` files available under
    ``$OPENBMI/ARCHIVES/``, exactly as GigaDB publishes them. Missing files
    are downloaded only when a provenance sheet in the recipe's
    ``provenance/`` allows it. Each file is fetched into the output
    directory first, checked, copied into ``ARCHIVES/``, read back, and
    recorded in ``ARCHIVES/DOWNLOADS.tsv``.
-2. ``build`` reads the trials straight from those `.mat` files, decimates
-   them, and writes them into one omniio blob plus a manifest per split.
-   Nothing is written one file per trial.
+2. The task's ``build`` reads its trials straight from those `.mat` files
+   and writes them with :func:`write_trials` into one omniio blob plus one
+   manifest per split. Nothing is written one file per trial.
 """
 
 from __future__ import annotations
@@ -21,39 +21,37 @@ import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
+from typing import Mapping, Sequence
 
 import numpy as np
 
 from espnet3.components.data.dataset_builder import DatasetBuilder
-from espnet3.components.data.omniio_dataset import (
-    dump_blob,
-    get_blob_dir,
-    is_blob_dumped,
-)
+from espnet3.components.data.omniio_dataset import dump_blob, get_blob_dir
 from espnet3.utils.config_utils import load_config_with_defaults
 from espnet3.utils.download_utils import download_url
 
 logger = logging.getLogger(__name__)
 
 
-def _load_builder_config() -> dict:
-    """Return the ``builder`` section of this package's ``config.yaml``."""
+def _load_source_config() -> dict:
+    """Return the ``source`` section of this package's ``config.yaml``."""
     config_resource = resources.files(__package__).joinpath("config.yaml")
     with resources.as_file(config_resource) as config_path:
-        return load_config_with_defaults(str(config_path), resolve=False)["builder"]
+        return load_config_with_defaults(str(config_path), resolve=False)["source"]
 
 
-_CFG = _load_builder_config()
+_CFG = _load_source_config()
 
-# Fixed by the corpus: 54 subjects, 2 sessions, and each `.mat` file holds a
-# "train" and a "test" phase of 100 trials.
-_NUM_SUBJECTS = 54
-_SESSIONS = (1, 2)
-_PHASES = ("train", "test")
+# Fixed by the corpus: 54 subjects and 2 sessions; each task's `.mat` file
+# holds a "train" (offline) and a "test" (online) phase.
+NUM_SUBJECTS = 54
+SESSIONS = (1, 2)
+PHASES = ("train", "test")
 
 # Columns of ARCHIVES/DOWNLOADS.tsv, as the shared corpora README asks.
 DOWNLOADS_COLUMNS = (
@@ -72,6 +70,7 @@ DOWNLOADS_FILE = "DOWNLOADS.tsv"
 # Provenance verdicts that let a file be downloaded (data-provenance-check).
 DOWNLOADABLE_VERDICTS = ("ALLOW", "DOWNLOAD_ONLY")
 _HASH_CHUNK = 16 * 1024 * 1024
+_TASK_FILE = re.compile(r"_EEG_(\w+)\.mat$")
 
 
 @dataclass(frozen=True)
@@ -82,29 +81,38 @@ class SourceFile:
     listed_size: int
 
 
-def read_file_list() -> list[SourceFile]:
-    """Return the files the recipe fetches, from ``dataset/files.tsv``.
+def read_file_list(file_suffix: str | None = None) -> list[SourceFile]:
+    """Return the files of the record a task uses, from ``dataset/files.tsv``.
 
     Lines starting with ``#`` are comments; each other line is
     ``<path under base_url><TAB><size listed by GigaDB>``.
+
+    Args:
+        file_suffix: Keep only the files whose name ends with it (e.g.
+            ``_EEG_MI.mat``), plus the shared files such as ``readme.txt``.
+            ``None`` keeps every file.
     """
     resource = resources.files(__package__).joinpath(_CFG["file_list"])
+    shared = set(_CFG["shared_files"])
     files = []
     for line in resource.read_text(encoding="utf-8").splitlines():
         if not line.strip() or line.startswith("#"):
             continue
         relpath, size = line.split("\t")
-        files.append(SourceFile(relpath, int(size)))
+        if file_suffix is None or relpath in shared or relpath.endswith(file_suffix):
+            files.append(SourceFile(relpath, int(size)))
     return files
 
 
-def source_relpath(subject: int, session: int) -> str:
-    """Return the path of one `.mat` file relative to ``ARCHIVES/``.
+def make_source_relpath(subject: int, session: int, file_suffix: str) -> str:
+    """Return the path of one task file relative to ``ARCHIVES/``.
 
     The folder name is not zero-padded, the file name is, e.g.
-    ``session1/s7/sess01_subj07_EEG_MI.mat``.
+    ``session1/s7/sess01_subj07_EEG_MI.mat`` for ``_EEG_MI.mat``.
     """
-    return f"session{session}/s{subject}/sess{session:02d}_subj{subject:02d}_EEG_MI.mat"
+    return (
+        f"session{session}/s{subject}/sess{session:02d}_subj{subject:02d}{file_suffix}"
+    )
 
 
 def make_url(relpath: str) -> str:
@@ -117,9 +125,6 @@ def resolve_source_root(source_dir: str | Path | None = None) -> Path:
 
     Args:
         source_dir: Explicit location, used before the environment variable.
-
-    Returns:
-        Path: Corpus directory.
 
     Raises:
         FileNotFoundError: If neither a location nor the environment variable
@@ -142,7 +147,7 @@ def resolve_archives_root(source_dir: str | Path | None = None) -> Path:
 
 
 def resolve_data_root(recipe_root: Path) -> Path:
-    """Return the directory the blob, manifests and downloads are written into.
+    """Return the directory the blobs, manifests and downloads are written into.
 
     Args:
         recipe_root: Resolved recipe directory.
@@ -156,18 +161,18 @@ def resolve_data_root(recipe_root: Path) -> Path:
     return recipe_root / _CFG["data_path"]
 
 
-def resolve_blob_dir(data_root: Path) -> Path:
-    """Return the omniio blob directory of the trials."""
+def resolve_blob_dir(data_root: Path, subset: str) -> Path:
+    """Return the omniio blob directory of one task, e.g. ``.../openbmi/mi``."""
     omniio_cfg = _CFG["omniio"]
     return get_blob_dir(
         data_root / omniio_cfg["dump_dir"],
         omniio_cfg["modality_dir"],
         omniio_cfg["corpus"],
-        omniio_cfg["subset"],
+        subset,
     )
 
 
-def list_missing_files(archives_root: Path, files: list[SourceFile]) -> list[str]:
+def list_missing_files(archives_root: Path, files: Sequence[SourceFile]) -> list[str]:
     """Return the paths of ``files`` that are absent under ``archives_root``."""
     return [f.relpath for f in files if not (archives_root / f.relpath).is_file()]
 
@@ -272,8 +277,9 @@ def compute_md5(path: Path) -> str:
 def check_readable(path: Path) -> None:
     """Raise unless a file of the record can be read.
 
-    A motor-imagery `.mat` file must list its ``EEG_MI_train`` and
-    ``EEG_MI_test`` structs; any other file must be non-empty.
+    A task file ``*_EEG_<TASK>.mat`` must list its ``EEG_<TASK>_train`` and
+    ``EEG_<TASK>_test`` structs; another `.mat` file must list some
+    variable, and any other file must be non-empty.
 
     Raises:
         ValueError: If the file cannot be read as expected.
@@ -282,9 +288,13 @@ def check_readable(path: Path) -> None:
         from scipy.io import whosmat
 
         names = {name for name, _shape, _cls in whosmat(str(path))}
-        missing = {f"EEG_MI_{phase}" for phase in _PHASES} - names
-        if missing:
-            raise ValueError(f"{path} lacks {sorted(missing)}")
+        match = _TASK_FILE.search(path.name)
+        if match:
+            missing = {f"EEG_{match[1]}_{phase}" for phase in PHASES} - names
+            if missing:
+                raise ValueError(f"{path} lacks {sorted(missing)}")
+        elif not names:
+            raise ValueError(f"{path} holds no variable")
     elif path.stat().st_size == 0:
         raise ValueError(f"{path} is empty")
 
@@ -360,53 +370,6 @@ def fetch_into_archives(
         staged.unlink(missing_ok=True)
 
 
-def read_trials(
-    mat_path: Path, phase: str
-) -> tuple[np.ndarray, list[str], list[str], int]:
-    """Read one phase of one file as decimated trials with their labels.
-
-    Args:
-        mat_path: A motor-imagery `.mat` file of the corpus.
-        phase: ``train`` or ``test``.
-
-    Returns:
-        tuple: Trials of shape ``(trials, time, channels)`` as float32, one
-        label name per trial, the channel names, and the sampling rate after
-        decimation.
-
-    Raises:
-        ValueError: If the file's rate is not a multiple of the decimation
-            factor, or the channel count does not match the signal.
-    """
-    from scipy.io import loadmat
-    from scipy.signal import decimate
-
-    struct_name = f"EEG_MI_{phase}"
-    struct = loadmat(str(mat_path), variable_names=[struct_name])[struct_name][0, 0]
-
-    # `smt` is (time, trials, channels), already cut to 0-4 s after the cue.
-    # `y_dec` is 1 or 2 per trial; `class` maps it to a name: [['1', 'right'], ...].
-    signal = struct["smt"]
-    label_ids = struct["y_dec"].ravel()
-    names = {int(row[0].item()): str(row[1].item()) for row in struct["class"]}
-    labels = [names[int(i)] for i in label_ids]
-    channels = [str(np.asarray(name).item()) for name in np.ravel(struct["chan"])]
-    if len(channels) != signal.shape[2]:
-        raise ValueError(
-            f"{mat_path}: {len(channels)} channel names for "
-            f"{signal.shape[2]} channels"
-        )
-    rate = int(np.asarray(struct["fs"]).item())
-    factor = int(_CFG["decimate_factor"])
-    if rate % factor:
-        raise ValueError(f"{mat_path}: {rate} Hz is not divisible by {factor}")
-
-    # Decimate along time, then put trials first: (trials, time, channels).
-    signal = decimate(signal, factor, axis=0)
-    trials = np.ascontiguousarray(signal.transpose(1, 0, 2), dtype=np.float32)
-    return trials, labels, channels, rate // factor
-
-
 def assign_split(subject: int) -> str:
     """Return the split a subject belongs to: ``test``, ``valid`` or ``train``."""
     if subject in _CFG["test_subjects"]:
@@ -414,11 +377,6 @@ def assign_split(subject: int) -> str:
     if subject in _CFG["valid_subjects"]:
         return "valid"
     return "train"
-
-
-def make_utt_id(subject: int, session: int, phase: str, trial: int) -> str:
-    """Return the utterance id of one trial, e.g. ``s07_sess2_test_042``."""
-    return f"s{subject:02d}_sess{session}_{phase}_{trial:03d}"
 
 
 def compute_peak(trial: np.ndarray) -> float:
@@ -430,26 +388,118 @@ def compute_peak(trial: np.ndarray) -> float:
     return peak if peak > 0.0 else 1.0
 
 
-class OpenBMIBuilder(DatasetBuilder):
-    """Prepare OpenBMI for the EEG classification recipe.
+def write_trials(
+    data_root: Path,
+    subset: str,
+    trials: Sequence[np.ndarray],
+    rows: Sequence[Mapping],
+    sample_rate: int,
+    channel_names: Sequence[str],
+    manifest_paths: Mapping[str, str],
+    num_workers: int | None = None,
+) -> None:
+    """Write one task's trials into its omniio blob, table and manifests.
 
-    ``prepare_source`` keeps the published files under ``$OPENBMI/ARCHIVES``;
-    ``build`` writes the decimated trials into one omniio blob and one
-    manifest per split under ``$OPENBMI_OUTPUT``.
+    Each trial, of shape ``(time, channels)``, is divided by its peak (in
+    place: ``trials`` holds the divided values afterwards) and stored as a
+    32-bit PCM WAV item. ``trials.parquet`` next to the blob
+    keeps every column of ``rows`` plus the peak, the rate and the channel
+    names; each split manifest lists ``id<TAB>subject<TAB>label``.
+
+    Args:
+        data_root: Output directory.
+        subset: Blob subset, the task's name (e.g. ``mi``).
+        trials: One float32 array per trial, in microvolts; overwritten.
+        rows: One mapping per trial with at least ``id``, ``subject`` and
+            ``label``.
+        sample_rate: Sampling rate of every trial.
+        channel_names: Name of each channel, in column order.
+        manifest_paths: Split -> manifest path relative to ``data_root``.
+        num_workers: ``Blob.append`` worker processes; defaults to the
+            config's ``omniio.num_workers``.
+
+    Raises:
+        ValueError: If ``trials`` and ``rows`` differ in length.
+    """
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    if len(trials) != len(rows):
+        raise ValueError(f"{len(trials)} trials but {len(rows)} rows")
+    omniio_cfg = _CFG["omniio"]
+    blob_dir = resolve_blob_dir(data_root, subset)
+    blob_dir.mkdir(parents=True, exist_ok=True)
+
+    peaks = []
+    for trial in trials:
+        peak = compute_peak(trial)
+        # In place, so the trials are not held twice in memory.
+        trial /= np.float32(peak)
+        peaks.append(peak)
+    columns = {name: [row[name] for row in rows] for name in rows[0]}
+    columns["peak"] = peaks
+    columns["sample_rate"] = [int(sample_rate)] * len(rows)
+    columns["ch_names"] = [json.dumps(list(channel_names))] * len(rows)
+    part = blob_dir / "trials.parquet.part"
+    pq.write_table(pa.table(columns), part)
+    part.replace(blob_dir / "trials.parquet")
+
+    dump_blob(
+        blob_dir,
+        "audio",
+        [(trial, int(sample_rate)) for trial in trials],
+        [row["id"] for row in rows],
+        num_workers=int(
+            omniio_cfg["num_workers"] if num_workers is None else num_workers
+        ),
+        target_format="wav",
+        target_bit_depth=int(omniio_cfg["bit_depth"]),
+    )
+
+    for split, relpath in manifest_paths.items():
+        manifest = data_root / relpath
+        manifest.parent.mkdir(parents=True, exist_ok=True)
+        entries = sorted(
+            (row["id"], row["subject"], row["label"])
+            for row in rows
+            if assign_split(int(row["subject"])) == split
+        )
+        # Part file and rename, so an interrupted build cannot leave a
+        # truncated manifest that `is_built` would accept.
+        part = manifest.with_suffix(manifest.suffix + ".part")
+        with part.open("w", encoding="utf-8") as fh:
+            for utt_id, subject, label in entries:
+                fh.write(f"{utt_id}\t{subject}\t{label}\n")
+        part.replace(manifest)
+        logger.info("%s: wrote %d entries to %s", split, len(entries), manifest)
+
+
+class OpenBMISourceBuilder(DatasetBuilder):
+    """Keep one task's OpenBMI files under ``$OPENBMI/ARCHIVES``.
+
+    A task's builder subclasses this, sets ``file_suffix`` (e.g.
+    ``_EEG_MI.mat``), and implements ``is_built`` and ``build``.
 
     Examples:
-        >>> builder = OpenBMIBuilder()
-        >>> builder.is_source_prepared(recipe_dir=".", source_dir="/nonexistent")
+        >>> class MIBuilder(OpenBMISourceBuilder):
+        ...     file_suffix = "_EEG_MI.mat"
+        >>> MIBuilder().is_source_prepared(recipe_dir=".", source_dir="/nonexistent")
         False
     """
+
+    file_suffix: str = ""
+
+    def list_task_files(self) -> list[SourceFile]:
+        """Return the files this task uses, plus the shared ones."""
+        return read_file_list(self.file_suffix)
 
     def is_source_prepared(
         self, recipe_dir: str | Path, source_dir: str | Path | None = None, **_kwargs
     ) -> bool:
-        """Return whether every file is in ``ARCHIVES/`` and recorded as read back."""
+        """Return whether every task file is in ``ARCHIVES/`` and recorded ok."""
         try:
             archives_root = resolve_archives_root(source_dir)
-            files = read_file_list()
+            files = self.list_task_files()
             if list_missing_files(archives_root, files):
                 return False
             record = read_downloads_record(archives_root)
@@ -460,10 +510,11 @@ class OpenBMIBuilder(DatasetBuilder):
     def prepare_source(
         self, recipe_dir: str | Path, source_dir: str | Path | None = None, **_kwargs
     ) -> None:
-        """Download the missing files and record every file in DOWNLOADS.tsv.
+        """Download the missing task files and record each one in DOWNLOADS.tsv.
 
         Files already in ``ARCHIVES/`` without a row are checksummed, read
         back and recorded as ``ok (present)``; they are not fetched again.
+        Rows of other files (other tasks) are kept.
 
         Args:
             recipe_dir: Recipe directory; its ``provenance/`` holds the sheets.
@@ -478,7 +529,7 @@ class OpenBMIBuilder(DatasetBuilder):
         """
         recipe_root = Path(recipe_dir).resolve()
         archives_root = resolve_archives_root(source_dir)
-        files = read_file_list()
+        files = self.list_task_files()
         missing = set(list_missing_files(archives_root, files))
         if missing:
             check_provenance(
@@ -516,125 +567,4 @@ class OpenBMIBuilder(DatasetBuilder):
             raise RuntimeError(
                 f"{len(failed)} file(s) failed, e.g. {failed[0]}; see "
                 f"{archives_root / DOWNLOADS_FILE}."
-            )
-
-    def is_built(self, recipe_dir: str | Path, **_kwargs) -> bool:
-        """Return whether the blob, its trial table and every manifest exist."""
-        data_root = resolve_data_root(Path(recipe_dir).resolve())
-        blob_dir = resolve_blob_dir(data_root)
-        manifests = _CFG["manifest_paths"]
-        return (
-            is_blob_dumped(blob_dir)
-            and (blob_dir / "trials.parquet").is_file()
-            and all((data_root / manifests[split]).is_file() for split in manifests)
-        )
-
-    def build(
-        self,
-        recipe_dir: str | Path,
-        source_dir: str | Path | None = None,
-        num_workers: int | None = None,
-        **_kwargs,
-    ) -> None:
-        """Write the trials into an omniio blob and one manifest per split.
-
-        Each trial is divided by its peak absolute value and stored as a
-        32-bit PCM WAV item of shape ``(time, channels)``; the peak goes into
-        ``trials.parquet`` next to the blob, with the subject, session,
-        phase, label and channel names.
-
-        Args:
-            recipe_dir: Recipe directory.
-            source_dir: Explicit corpus location, else ``$OPENBMI``.
-            num_workers: ``Blob.append`` worker processes; defaults to the
-                config's ``omniio.num_workers``.
-
-        Raises:
-            FileNotFoundError: If a `.mat` file is missing.
-            ValueError: If the files disagree on channels or sampling rate.
-        """
-        import pyarrow as pa
-        import pyarrow.parquet as pq
-
-        archives_root = resolve_archives_root(source_dir)
-        missing = [
-            source_relpath(subject, session)
-            for subject in range(1, _NUM_SUBJECTS + 1)
-            for session in _SESSIONS
-            if not (archives_root / source_relpath(subject, session)).is_file()
-        ]
-        if missing:
-            raise FileNotFoundError(
-                f"{len(missing)} file(s) absent under {archives_root}, starting "
-                f"with {missing[0]}. Run `prepare_source` or fix "
-                f"${_CFG['source_env_var']}."
-            )
-        data_root = resolve_data_root(Path(recipe_dir).resolve())
-        blob_dir = resolve_blob_dir(data_root)
-        omniio_cfg = _CFG["omniio"]
-
-        items, ids, rows = [], [], []
-        split_rows = {split: [] for split in _CFG["manifest_paths"]}
-        channel_names, sample_rate = None, None
-        for subject in range(1, _NUM_SUBJECTS + 1):
-            split = assign_split(subject)
-            for session in _SESSIONS:
-                mat_path = archives_root / source_relpath(subject, session)
-                for phase in _PHASES:
-                    trials, labels, channels, rate = read_trials(mat_path, phase)
-                    if channel_names is None:
-                        channel_names, sample_rate = channels, rate
-                    elif channels != channel_names or rate != sample_rate:
-                        raise ValueError(
-                            f"{mat_path} ({phase}) has other channels or "
-                            "another rate than the first file"
-                        )
-                    for index, (trial, label) in enumerate(zip(trials, labels)):
-                        utt_id = make_utt_id(subject, session, phase, index)
-                        peak = compute_peak(trial)
-                        items.append((trial / np.float32(peak), sample_rate))
-                        ids.append(utt_id)
-                        rows.append(
-                            (utt_id, subject, session, phase, index, label, peak)
-                        )
-                        split_rows[split].append((utt_id, subject, label))
-            logger.info("subject %d/%d read (%s)", subject, _NUM_SUBJECTS, split)
-
-        blob_dir.mkdir(parents=True, exist_ok=True)
-        columns = ("id", "subject", "session", "phase", "trial", "label", "peak")
-        table = pa.table(
-            {name: [row[i] for row in rows] for i, name in enumerate(columns)}
-        )
-        table = table.append_column("sample_rate", pa.array([sample_rate] * len(rows)))
-        table = table.append_column(
-            "ch_names", pa.array([json.dumps(channel_names)] * len(rows))
-        )
-        part = blob_dir / "trials.parquet.part"
-        pq.write_table(table, part)
-        part.replace(blob_dir / "trials.parquet")
-
-        dump_blob(
-            blob_dir,
-            "audio",
-            items,
-            ids,
-            num_workers=int(
-                omniio_cfg["num_workers"] if num_workers is None else num_workers
-            ),
-            target_format="wav",
-            target_bit_depth=int(omniio_cfg["bit_depth"]),
-        )
-
-        for split, relpath in _CFG["manifest_paths"].items():
-            manifest = data_root / relpath
-            manifest.parent.mkdir(parents=True, exist_ok=True)
-            # Part file and rename, so an interrupted build cannot leave a
-            # truncated manifest that `is_built` would accept.
-            part = manifest.with_suffix(manifest.suffix + ".part")
-            with part.open("w", encoding="utf-8") as fh:
-                for utt_id, subject, label in sorted(split_rows[split]):
-                    fh.write(f"{utt_id}\t{subject}\t{label}\n")
-            part.replace(manifest)
-            logger.info(
-                "%s: wrote %d entries to %s", split, len(split_rows[split]), manifest
             )

@@ -3,11 +3,11 @@
 ##########################################################
 # Common usage:
 #   python run.py --stages infer \
-#       --training_config conf/training.yaml \
-#       --inference_config conf/inference.yaml
+#       --training_config conf/training_mi.yaml \
+#       --inference_config conf/inference_mi.yaml
 #
 # `run.py` copies `exp_tag` / `exp_dir` from the training config but not
-# `data_dir`, so it is set here with the same expression as in training.yaml.
+# `data_dir`, so it is set here with the same expression as in training_mi.yaml.
 data_dir: ${oc.env:OPENBMI_OUTPUT,./data}
 
 ##########################################################
@@ -17,13 +17,14 @@ data_dir: ${oc.env:OPENBMI_OUTPUT,./data}
 dataset:
   test:
     - name: test
+      data_src: egs3.openbmi.eegcls.dataset.mi
       data_src_args:
         split: test
 
 ##########################################################
 #                    MODEL AND OUTPUT                    #
 ##########################################################
-# `network` must match `model.network` in training.yaml.
+# `network` must match `model.network` in training_mi.yaml.
 # The checkpoint name is `{best_model_criterion monitor}.ave_{nbest}best.pth`.
 model:
   network:
@@ -33,7 +34,7 @@ model:
     n_times: 1000
     final_conv_length: auto
   model_file: ${exp_dir}/valid.loss.ave_1best.pth
-  token_list: ${data_dir}/token_list
+  token_list: ${data_dir}/mi/token_list
 
 input_key: eeg
 output_fn: src.inference.build_output

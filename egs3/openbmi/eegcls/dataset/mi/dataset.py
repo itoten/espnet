@@ -1,4 +1,4 @@
-"""OpenBMI dataset: trials selected by SQL from the recipe's omniio blob."""
+"""OpenBMI motor-imagery dataset: trials selected by SQL from the ``mi`` blob."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from typing import Any
 
 import numpy as np
 
-from egs3.openbmi.eegcls.dataset.builder import resolve_data_root
+from egs3.openbmi.eegcls.dataset.source import resolve_data_root
 from espnet3.components.data.omniio_dataset import OmniIODataset
 from espnet3.contract import Field
 from espnet3.utils.config_utils import load_config_with_defaults
@@ -20,8 +20,8 @@ DEFAULT_QUERY = str(_CONFIG["dataset"]["default_query"])
 _SPLITS = tuple(str(split) for split in _CONFIG["builder"]["manifest_paths"])
 
 
-class OpenBMIDataset(OmniIODataset):
-    """OpenBMI dataset that returns ``{"eeg", "label"}`` samples.
+class OpenBMIMIDataset(OmniIODataset):
+    """OpenBMI motor-imagery dataset that returns ``{"eeg", "label"}`` samples.
 
     ``eeg`` is one trial of shape ``(time, channels)`` in microvolts, as
     float32; ``label`` is the class name (``left`` or ``right``). The trial
@@ -37,14 +37,14 @@ class OpenBMIDataset(OmniIODataset):
         recipe_dir: Optional recipe root, used to find the output directory
             when ``$OPENBMI_OUTPUT`` is not set. Defaults to this recipe.
         query: DuckDB query over the output directory; defaults to
-            ``default_query`` in ``dataset/config.yaml``.
+            ``default_query`` in ``dataset/mi/config.yaml``.
 
     Raises:
         ValueError: If ``split`` is unknown.
         FileNotFoundError: If the manifest for ``split`` does not exist.
 
     Examples:
-        >>> dataset = OpenBMIDataset(split="valid")  # doctest: +SKIP
+        >>> dataset = OpenBMIMIDataset(split="valid")  # doctest: +SKIP
         >>> sorted(dataset[0].keys())  # doctest: +SKIP
         ['eeg', 'label']
     """
@@ -64,7 +64,7 @@ class OpenBMIDataset(OmniIODataset):
         recipe_root = (
             Path(recipe_dir).resolve()
             if recipe_dir is not None
-            else Path(__file__).resolve().parents[1]
+            else Path(__file__).resolve().parents[2]
         )
         self.data_dir = resolve_data_root(recipe_root)
         manifest_path = self.data_dir / _CONFIG["builder"]["manifest_paths"][self.split]

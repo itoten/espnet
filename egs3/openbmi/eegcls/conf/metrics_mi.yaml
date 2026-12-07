@@ -1,0 +1,31 @@
+##########################################################
+#                 METRIC SCORING SETTING                 #
+##########################################################
+# Common usage:
+#   python run.py --stages measure \
+#       --training_config conf/training_mi.yaml \
+#       --inference_config conf/inference_mi.yaml \
+#       --metrics_config conf/metrics_mi.yaml
+#
+# WA / UA / MacroF1, as in `egs3/TEMPLATE/eegcls/conf/metrics.yaml`, with the
+# MI label list written by `prepare_labels` (`${data_dir}/mi/token_list`).
+# OmegaConf replaces lists, so the whole `metrics` list is given here.
+data_dir: ${oc.env:OPENBMI_OUTPUT,./data}
+
+metrics:
+  - metric:
+      _target_: espnet3.systems.eegcls.metrics.wa.WA
+      ref_key: ref
+      hyp_key: hyp
+
+  - metric:
+      _target_: espnet3.systems.eegcls.metrics.ua.UA
+      ref_key: ref
+      hyp_key: hyp
+      token_list: ${data_dir}/mi/token_list
+
+  - metric:
+      _target_: espnet3.systems.eegcls.metrics.macro_f1.MacroF1
+      ref_key: ref
+      hyp_key: hyp
+      token_list: ${data_dir}/mi/token_list

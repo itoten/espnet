@@ -1,4 +1,4 @@
-"""Tests for the dataset builder and dataset of the OpenBMI eegcls recipe."""
+"""Tests for the OpenBMI eegcls datasets: the shared source code and the MI task."""
 
 import json
 from pathlib import Path
@@ -10,10 +10,19 @@ from scipy.io import savemat
 pytest.importorskip("omniio")
 pytest.importorskip("duckdb")
 
-from egs3.openbmi.eegcls.dataset import builder as builder_module  # noqa: E402
-from egs3.openbmi.eegcls.dataset.builder import (  # noqa: E402
+import egs3.openbmi.eegcls.dataset as default_package  # noqa: E402
+from egs3.openbmi.eegcls.dataset import mi as mi_package  # noqa: E402
+from egs3.openbmi.eegcls.dataset import source as source_module  # noqa: E402
+from egs3.openbmi.eegcls.dataset.mi import builder as mi_builder  # noqa: E402
+from egs3.openbmi.eegcls.dataset.mi.builder import (  # noqa: E402
+    OpenBMIMIBuilder,
+    make_utt_id,
+    read_trials,
+    source_relpath,
+)
+from egs3.openbmi.eegcls.dataset.mi.dataset import OpenBMIMIDataset  # noqa: E402
+from egs3.openbmi.eegcls.dataset.source import (  # noqa: E402
     DOWNLOADS_COLUMNS,
-    OpenBMIBuilder,
     SourceFile,
     check_provenance,
     compute_peak,
@@ -21,11 +30,8 @@ from egs3.openbmi.eegcls.dataset.builder import (  # noqa: E402
     make_url,
     read_downloads_record,
     read_file_list,
-    read_trials,
-    source_relpath,
     write_downloads_record,
 )
-from egs3.openbmi.eegcls.dataset.dataset import OpenBMIDataset  # noqa: E402
 
 _NUM_CHANNELS = 3
 _NUM_TRIALS = 2
@@ -67,11 +73,27 @@ def _write_sheet(directory: Path, verdict: str) -> None:
 
 
 def test_read_file_list_holds_every_motor_imagery_file():
-    files = read_file_list()
+    files = read_file_list("_EEG_MI.mat")
     relpaths = {f.relpath for f in files}
     assert len(files) == 109
     assert "readme.txt" in relpaths
     assert source_relpath(54, 2) in relpaths
+
+
+def test_read_file_list_keeps_only_the_task_and_shared_files():
+    assert read_file_list("_EEG_NONE.mat") == [
+        f for f in read_file_list() if f.relpath == "readme.txt"
+    ]
+
+
+def test_mi_ids_keep_the_existing_blob_ids():
+    assert make_utt_id(7, 2, "test", 42) == "s07_sess2_test_042"
+    assert source_relpath(7, 1) == "session1/s7/sess01_subj07_EEG_MI.mat"
+
+
+def test_the_default_package_is_the_mi_task():
+    assert default_package.Dataset is mi_package.Dataset is OpenBMIMIDataset
+    assert default_package.DatasetBuilder is mi_package.DatasetBuilder
 
 
 def test_check_provenance_allows_a_covered_download(tmp_path):
@@ -127,7 +149,7 @@ def test_fetch_into_archives_copies_checks_and_cleans_up(tmp_path, monkeypatch):
     def fake_download(url, dst_path, logger=None):
         _write_mat(Path(dst_path), seed=1)
 
-    monkeypatch.setattr(builder_module, "download_url", fake_download)
+    monkeypatch.setattr(source_module, "download_url", fake_download)
     source = SourceFile(source_relpath(1, 1), 1)
     archives, download = tmp_path / "ARCHIVES", tmp_path / "download"
     checksum = fetch_into_archives(source, archives, download)
@@ -142,7 +164,7 @@ def test_fetch_into_archives_rejects_an_unreadable_file(tmp_path, monkeypatch):
         Path(dst_path).parent.mkdir(parents=True, exist_ok=True)
         savemat(str(dst_path), {"other": np.zeros(2)})
 
-    monkeypatch.setattr(builder_module, "download_url", fake_download)
+    monkeypatch.setattr(source_module, "download_url", fake_download)
     source = SourceFile(source_relpath(1, 1), 1)
     with pytest.raises(ValueError, match="lacks"):
         fetch_into_archives(source, tmp_path / "ARCHIVES", tmp_path / "download")
@@ -150,11 +172,11 @@ def test_fetch_into_archives_rejects_an_unreadable_file(tmp_path, monkeypatch):
 
 
 def test_prepare_source_without_provenance_downloads_nothing(tmp_path, monkeypatch):
-    monkeypatch.setattr(builder_module, "download_url", pytest.fail)
+    monkeypatch.setattr(source_module, "download_url", pytest.fail)
     recipe = tmp_path / "recipe"
     (recipe / "provenance").mkdir(parents=True)
     with pytest.raises(PermissionError):
-        OpenBMIBuilder().prepare_source(recipe, source_dir=tmp_path / "openbmi")
+        OpenBMIMIBuilder().prepare_source(recipe, source_dir=tmp_path / "openbmi")
     assert not (tmp_path / "openbmi" / "ARCHIVES").exists()
 
 
@@ -166,18 +188,24 @@ def test_build_writes_a_blob_the_dataset_reads_back(tmp_path, monkeypatch):
                 corpus / "ARCHIVES" / source_relpath(subject, session),
                 seed=subject * 10 + session,
             )
-    monkeypatch.setattr(builder_module, "_NUM_SUBJECTS", 2)
-    monkeypatch.setitem(builder_module._CFG, "test_subjects", [2])
-    monkeypatch.setitem(builder_module._CFG, "valid_subjects", [])
+    monkeypatch.setattr(mi_builder, "NUM_SUBJECTS", 2)
+    monkeypatch.setitem(source_module._CFG, "test_subjects", [2])
+    monkeypatch.setitem(source_module._CFG, "valid_subjects", [])
     monkeypatch.setenv("OPENBMI_OUTPUT", str(output))
 
-    builder = OpenBMIBuilder()
+    builder = OpenBMIMIBuilder()
     assert not builder.is_built(tmp_path)
     builder.build(tmp_path, source_dir=corpus)
     assert builder.is_built(tmp_path)
     assert not list(output.rglob("*.npy"))
+    assert sorted(p.name for p in (output / "manifest" / "mi").iterdir()) == [
+        "test.tsv",
+        "train.tsv",
+        "valid.tsv",
+    ]
+    assert (output / "omniio" / "eeg" / "openbmi" / "mi" / "trials.parquet").is_file()
 
-    dataset = OpenBMIDataset(split="test", recipe_dir=tmp_path)
+    dataset = OpenBMIMIDataset(split="test", recipe_dir=tmp_path)
     assert len(dataset) == 2 * 2 * _NUM_TRIALS
     item = dataset[0]
     assert sorted(item) == ["eeg", "label"]
@@ -194,9 +222,9 @@ def test_build_writes_a_blob_the_dataset_reads_back(tmp_path, monkeypatch):
 def test_dataset_without_manifest_points_to_create_dataset(tmp_path, monkeypatch):
     monkeypatch.setenv("OPENBMI_OUTPUT", str(tmp_path))
     with pytest.raises(FileNotFoundError, match="create_dataset"):
-        OpenBMIDataset(split="train")
+        OpenBMIMIDataset(split="train")
 
 
 def test_dataset_rejects_an_unknown_split():
     with pytest.raises(ValueError, match="Unknown split"):
-        OpenBMIDataset(split="dev")
+        OpenBMIMIDataset(split="dev")
