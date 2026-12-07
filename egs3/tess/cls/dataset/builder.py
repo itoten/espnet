@@ -173,8 +173,9 @@ def read_entries(archive: Path) -> list[dict[str, str]]:
         for name in list_archive_members(archive)
         if "/" not in name and name.endswith(".wav")
     )
+    renamed = {str(k): str(v) for k, v in (_CFG.get("renamed_files") or {}).items()}
     for name in members:
-        wav = Path(name)
+        wav = Path(renamed.get(name, name))
         fields = FILENAME_RE.match(wav.name)
         if fields is None:
             skipped += 1

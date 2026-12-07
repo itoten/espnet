@@ -16,6 +16,13 @@ builder:
   files_url: https://borealisdata.ca/api/datasets/:persistentId/versions/1.0/files?persistentId=doi:10.5683/SP2/E8H2MF
   file_url: https://borealisdata.ca/api/access/datafile
 
+  # One file is published as `OA_bite_neutral.wav` (speaker prefix without the
+  # F); the zip Dataverse builds on request names it `OAF_bite_neutral.wav`
+  # (same MD5). It is read under the second name so that the utterance id and
+  # the split match the zip-based release.
+  renamed_files:
+    OA_bite_neutral.wav: OAF_bite_neutral.wav
+
   # Labels ----------------------------------------------------------------
   # File-name emotion to manifest label; `ps` is "pleasant surprise".
   emotion_map:
