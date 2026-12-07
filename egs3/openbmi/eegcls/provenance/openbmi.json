@@ -42,6 +42,21 @@
    "where": "GigaScience editorial policies, 'Availability of Data and Materials' > 'Supporting Data', https://academic.oup.com/gigascience/pages/editorial_policies_and_reporting_standards",
    "text": "Should the manuscript be approved for publication, the accompanying datasets must be accessible by any researcher wishing to use them under a Creative Commons CC0 waiver (journal requirement for data accompanying its articles; exceptions only for data with specific legal restrictions)",
    "cls": "permissive"
+  },
+  {
+   "where": "GigaDB terms of use, website source https://github.com/gigascience/gigadb-website/blob/develop/protected/views/site/term.php (develop, pushed 2026-07-01)",
+   "text": "Datasets associated with GigaScience journal articles are specifically released under a Creative Commons CC0 waiver unless stated otherwise. ... if the authors do not expressly provide one, the file(s) will be assumed to be under the most permissive CC0 copyright waiver.",
+   "cls": "permissive"
+  },
+  {
+   "where": "GigaDB about page, website source https://github.com/gigascience/gigadb-website/blob/develop/protected/views/site/about.php",
+   "text": "all datasets in GigaDB are placed under a CC0 waiver",
+   "cls": "permissive"
+  },
+  {
+   "where": "GigaDB FAQ, website source https://github.com/gigascience/gigadb-website/blob/develop/protected/views/site/faq.php",
+   "text": "How may data from GigaDB be reused? It can be used for anything by anyone, most* data is given the licence CC0 specifically to remove any restrictions on reuse. (* files already covered by other licences, e.g. OSI licences for software)",
+   "cls": "permissive"
   }
  ],
  "licence_classes": [
@@ -83,12 +98,16 @@
   "https://api.datacite.org/dois/10.5524/100542",
   "https://gigadb.org/api/dataset/?doi=100542",
   "https://gigadb.org/api/file/?doi=100542",
+  "https://github.com/gigascience/gigadb-website/blob/develop/protected/views/site/about.php",
+  "https://github.com/gigascience/gigadb-website/blob/develop/protected/views/site/faq.php",
+  "https://github.com/gigascience/gigadb-website/blob/develop/protected/views/site/term.php",
   "https://s3.ap-northeast-1.wasabisys.com/gigadb-datasets/live/pub/10.5524/100001_101000/100542/readme.txt",
   "https://www.ebi.ac.uk/europepmc/webservices/rest/PMC6501944/fullTextXML"
  ],
  "notes": [
   "gigadb.org/dataset/100542 and gigadb.org/site/term render with JavaScript; their text could not be read, so GigaDB's own terms page is not in this sheet.",
   "Written by hand on 2026-12-07 (provenance_check.py collect was not run); fields follow the tool's sheet format.",
-  "The dataset page https://gigadb.org/dataset/100542 shows no licence (checked in a browser by the user, 2026-12-07), and readme.txt states none. CC0 rests on the DOI's DataCite record (registered by GigaDB) and the journal's CC0 requirement for accompanying data."
+  "The dataset page https://gigadb.org/dataset/100542 shows no licence (checked in a browser by the user, 2026-12-07), and readme.txt states none. CC0 rests on the DOI's DataCite record (registered by GigaDB) and the journal's CC0 requirement for accompanying data.",
+  "https://gigadb.org/site/term returned 'page not found' in the user's browser on 2026-12-07; the terms were read from the website's public source instead. OpenBMI is data of a GigaScience article and states no other licence, so GigaDB's default CC0 applies."
  ]
 }
