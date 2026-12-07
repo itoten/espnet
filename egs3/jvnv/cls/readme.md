@@ -23,7 +23,7 @@ converts them to 16 kHz 16-bit with ffmpeg.
 Two environment variables control where the data lives. Both are optional and
 default to `download/` and `data/` under the recipe.
 
-- `JVNV` — the directory holding the extracted audio, or where to download it to
+- `JVNV` — the directory holding `jvnv_ver1.zip` (kept as downloaded, not extracted), or where to download it to
 - `JVNV_OUTPUT` — where the resampled audio and manifests are written
 
 ## The data
@@ -67,7 +67,7 @@ How these were counted: the emotion field of each file name `<speaker>_<emotion>
 ## Download
 
 `prepare_source` downloads `jvnv_ver1.zip` (1.8 GB) from the authors' site and
-extracts only the WAV files. The corpus is CC BY-SA 4.0. No checksum is
+keeps it as it is; `create_dataset` reads the WAV files straight from the zip. The corpus is CC BY-SA 4.0. No checksum is
 published, so completeness is checked by counting the 1,615 files.
 
 ## Splits

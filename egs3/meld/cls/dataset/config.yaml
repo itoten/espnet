@@ -1,22 +1,26 @@
 builder:
   # Source layout ---------------------------------------------------------
-  # MELD is distributed as MP4 clips plus per-split CSV annotations.
-  # `prepare_source()` downloads and unpacks the corpus when it is missing.
-  # Point `MELD` at the directory to hold it, or let the recipe use
+  # MELD is distributed as one archive holding per-split CSV annotations and
+  # one nested tar.gz of MP4 clips per split. `prepare_source()` downloads the
+  # archive when it is missing and keeps it as published; `build()` reads the
+  # CSVs and the nested archives from it without extracting anything. Point
+  # `MELD` at the directory holding `archive_name`, or let the recipe use
   # `<recipe_dir>/download`.
   source_env_var: MELD
   dataset_path: download
-  metadata_subdir: data
-  audio_subdir: wavs
+  # Top-level directory of the archive's members.
+  archive_subdir: MELD.Raw
 
   # Download --------------------------------------------------------------
   # The archive is about 11 GB. The second URL is a mirror used when the
-  # original site is unreachable.
+  # original site is unreachable. Only the mirror publishes a checksum (the
+  # SHA-256 of its LFS object); both serve a file of the same size.
   archive_name: MELD.Raw.tar.gz
+  archive_bytes: 10878146150
+  archive_sha256: a56b4407d574195cbce470d86f9c9d72fcfea59b0e34502ecd4babee4a5c613e
   data_urls:
     - https://web.eecs.umich.edu/~mihalcea/downloads/
     - https://huggingface.co/datasets/declare-lab/MELD/resolve/main/
-  remove_archive: true
 
   # Build outputs ---------------------------------------------------------
   # `build()` converts every clip to 16 kHz mono WAV, so the output tree is
@@ -26,16 +30,21 @@ builder:
   wav_subdir: wav
   sampling_rate: 16000
 
+  # Per split: the annotation CSV, the nested clip archive, and the folder the
+  # clips sit in inside that archive.
   splits:
     train:
       csv_name: train_sent_emo.csv
-      audio_subdir: train
+      clip_archive: train.tar.gz
+      clip_dir: train_splits
     valid:
-      csv_name: valid_sent_emo.csv
-      audio_subdir: valid
+      csv_name: dev_sent_emo.csv
+      clip_archive: dev.tar.gz
+      clip_dir: dev_splits_complete
     test:
       csv_name: test_sent_emo.csv
-      audio_subdir: test
+      clip_archive: test.tar.gz
+      clip_dir: output_repeated_splits_test
 
   # The CSV's `Emotion` value to manifest label, spelled as in the other corpora.
   label_map:

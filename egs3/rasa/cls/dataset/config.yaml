@@ -1,40 +1,88 @@
 builder:
   # Source layout ---------------------------------------------------------
-  # Parquet files of the Hugging Face dataset, `<Language>/<split>-NNNNN-of-NNNNN.parquet`
-  # (about 450 utterances each, audio embedded as 48 kHz mono wav). They are
-  # fetched one language at a time, converted, and deleted.
+  # Parquet files of the Hugging Face dataset, kept as published under their
+  # repository paths `<Language>/<split>-NNNNN-of-NNNNN.parquet` (about 450
+  # utterances each, audio embedded as 48 kHz mono wav) and read without
+  # writing the audio out.
   source_env_var: RASA
   dataset_path: download
 
   # Download --------------------------------------------------------------
-  # Hugging Face dataset `ai4bharat/Rasa` (CC BY 4.0). The dataset is gated:
-  # the Hugging Face account must first agree on the dataset page to share its
-  # username and email with the authors. About 388 GB in total.
+  # Hugging Face dataset `ai4bharat/Rasa` (CC BY 4.0), pinned to one revision.
+  # The dataset is gated: the Hugging Face account must first agree on the
+  # dataset page to share its username and email with the authors. 1,317 files,
+  # 388 GB in total; each file's size is checked against the repository listing.
+  # `parquet_files` gives the number of files per language and published split.
   hf_repo: ai4bharat/Rasa
+  hf_revision: 632f55c7ac590219d41cd7adffce5b440e4604f5
   download_workers: 12
-  languages:
-    - Assamese
-    - Bengali
-    - Bodo
-    - Dogri
-    - Gujarati
-    - Hindi
-    - Kannada
-    - Kashmiri
-    - Konkani
-    - Maithili
-    - Malayalam
-    - Manipuri
-    - Marathi
-    - Nepali
-    - Odia
-    - Punjabi
-    - Sanskrit
-    - Santali
-    - Sindhi
-    - Tamil
-    - Telugu
-    - Urdu
+  parquet_files:
+    Assamese:
+      train: 59
+      test: 7
+    Bengali:
+      train: 55
+      test: 7
+    Bodo:
+      train: 112
+      test: 13
+    Dogri:
+      train: 53
+      test: 6
+    Gujarati:
+      train: 48
+      test: 6
+    Hindi:
+      train: 25
+      test: 3
+    Kannada:
+      train: 59
+      test: 7
+    Kashmiri:
+      train: 39
+      test: 5
+    Konkani:
+      train: 58
+      test: 7
+    Maithili:
+      train: 59
+      test: 7
+    Malayalam:
+      train: 56
+      test: 7
+    Manipuri:
+      train: 25
+      test: 3
+    Marathi:
+      train: 57
+      test: 7
+    Nepali:
+      train: 57
+      test: 7
+    Odia:
+      train: 55
+      test: 7
+    Punjabi:
+      train: 68
+      test: 8
+    Sanskrit:
+      train: 59
+      test: 7
+    Santali:
+      train: 26
+      test: 3
+    Sindhi:
+      train: 26
+      test: 3
+    Tamil:
+      train: 67
+      test: 8
+    Telugu:
+      train: 56
+      test: 7
+    Urdu:
+      train: 56
+      test: 7
 
   # Labels ----------------------------------------------------------------
   # The `style` column is the label: the text source or speaking style the
@@ -2591,12 +2639,14 @@ builder:
     - rasa-TEL_F_BOOK_00714
 
   # Build outputs ---------------------------------------------------------
-  # Converted audio is 16 kHz mono wav under `wav/<Language>/`.
+  # Converted audio is 16 kHz mono wav under `wav/<Language>/`, written by
+  # `num_workers` processes, one parquet file each.
   output_env_var: RASA_OUTPUT
   data_path: data
   wav_subdir: wav
   progress_subdir: progress
   sampling_rate: 16000
+  num_workers: 12
 
 dataset:
   # Test is filtered too: 58 test clips are longer than 30 s (up to 332.6 s),

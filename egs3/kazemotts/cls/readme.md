@@ -19,7 +19,7 @@ with ffmpeg, `num_workers` files at a time.
 Two environment variables control where the data lives. Both are optional and
 default to `download/` and `data/` under the recipe.
 
-- `KAZEMOTTS` — the directory holding the extracted audio, or where to download it to
+- `KAZEMOTTS` — the directory holding `EmoKaz.zip` (kept as downloaded, not extracted), or where to download it to
 - `KAZEMOTTS_OUTPUT` — where the resampled audio and manifests are written
 
 ## The data
@@ -63,7 +63,8 @@ How these were counted: the emotion field of each file name `<narrator>_<emotion
 ## Download
 
 `prepare_source` downloads `EmoKaz.zip` (10.5 GB) from Hugging Face, checks its
-sha256 against the hash on the Hub, and extracts only the WAV files. The
+sha256 against the hash on the Hub, and keeps it as it is; `create_dataset`
+reads the WAV files straight from the zip (checking the sha256 again first). The
 corpus is CC BY 4.0 (stated on the authors' download form; the Hugging Face card itself
 has no license field). The authors' form, linked from the card, offers the data by
 FTP after registration; the Hugging Face repository is public and needs no login, which

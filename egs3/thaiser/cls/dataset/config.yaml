@@ -1,10 +1,10 @@
 builder:
   # Source layout ---------------------------------------------------------
-  # `prepare_source` writes `emotion_label.json` (one entry per recording, taken
-  # from the label columns of the Hugging Face release) and the FLAC files
-  # `<recording>.flac`. Each recording has one microphone in the label file
-  # (`con` in the studio, `mic` on Zoom); the other studio microphones are not
-  # extracted.
+  # The parquet files of the Hugging Face release, kept as published under
+  # `data/` and read without writing the recordings out. Each row holds one
+  # recording (`audio_id`, `<recording>.flac`) with its label columns and its
+  # FLAC bytes under one microphone column (`mic_con` in the studio, `mic_zoom`
+  # on Zoom); the other studio microphones are not read.
   source_env_var: THAISER
   dataset_path: download
 
@@ -16,7 +16,6 @@ builder:
   # each file's size (bytes) is checked.
   hf_repo: airesearch/thai-ser
   hf_revision: 382232b5d45cbca5da82efe841e66e2b213713ae
-  label_file: emotion_label.json
   audio_columns: [mic_con, mic_zoom]
   shards:
     train-00000-of-00029.parquet: 410054668
@@ -48,7 +47,6 @@ builder:
     train-00026-of-00029.parquet: 162604172
     train-00027-of-00029.parquet: 164473444
     train-00028-of-00029.parquet: 131930677
-  remove_shards: true
 
   # Labels ----------------------------------------------------------------
   # `majority_emo` is the label most of 3 to 8 annotators chose for the

@@ -1,7 +1,10 @@
 builder:
   # Source layout ---------------------------------------------------------
-  # `<Emotion>_<n>_<Gender>.wav`, all in one directory: 745 clips per emotion,
-  # each exactly 3 s at 44.1 kHz mono, cut from YouTube videos.
+  # The published zip is kept as it is and read without extracting it. Its
+  # recordings are `<Emotion>_<n>_<Gender>.wav`, all at the top level: 745 clips
+  # per emotion, each exactly 3 s at 44.1 kHz mono, cut from YouTube videos.
+  # Point `BRYTSERC` at the directory holding `archive_name`, or let the recipe
+  # download it into `<recipe_dir>/download`.
   source_env_var: BRYTSERC
   dataset_path: download
 
@@ -11,9 +14,8 @@ builder:
   archive_url: https://ndownloader.figshare.com/files/58302829
   archive_name: BRYTSERC.zip
   archive_md5: 988af91f7397d65c8d0753b880a9e0d6
-  # Fewer files means an interrupted extraction.
+  # Fewer recordings means a damaged download.
   expected_files: 5215
-  remove_archive: true
 
   # Labels ----------------------------------------------------------------
   # The emotion in the file name to manifest label.

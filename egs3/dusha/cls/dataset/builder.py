@@ -20,6 +20,7 @@ from random import Random
 from typing import Iterator
 
 from espnet3.components.data.dataset_builder import DatasetBuilder
+from espnet3.utils.archive_utils import iter_archive_members, read_archive_member
 from espnet3.utils.config_utils import load_config_with_defaults
 
 logger = logging.getLogger(__name__)
@@ -57,17 +58,17 @@ def iter_source_candidates(
     yield recipe_root / _CFG["dataset_path"]
 
 
-def _wav_path(root: Path, split: str, hash_id: str) -> Path:
-    return root / str(_CFG["wav_dirs"][split]) / f"{hash_id}.wav"
+def _text(data: bytes) -> io.TextIOWrapper:
+    """Open member bytes as text, splitting lines as ``open()`` does."""
+    return io.TextIOWrapper(io.BytesIO(data), encoding="utf-8")
 
 
-def _read_setup(root: Path, split: str) -> list[tuple[str, str]]:
+def _read_setup(data: bytes) -> list[tuple[str, str]]:
     """Read the ``(hash_id, emotion)`` rows of one official setup file."""
     rows = []
-    with (root / _SETUP_FILES[split]).open(encoding="utf-8") as fh:
-        for line in fh:
-            row = json.loads(line)
-            rows.append((str(row["id"]), str(row["emotion"])))
+    for line in _text(data):
+        row = json.loads(line)
+        rows.append((str(row["id"]), str(row["emotion"])))
     return rows
 
 
@@ -82,39 +83,33 @@ def _complete_archive(candidate: Path) -> Path | None:
 def resolve_source_root(
     recipe_root: Path, source_dir: str | Path | None = None
 ) -> Path:
-    """Return the first candidate holding the label files and all the audio.
+    """Return the first candidate holding both published archives.
 
-    The audio is either the complete ``crowd.tar``, which is read in place, or
-    an extracted WAV for every utterance the setup files list.
+    ``crowd.tar`` (complete) holds the recordings and the markup files;
+    ``paper_setups.tgz`` holds the setup files. Both are read in place.
 
     Args:
         recipe_root: Resolved recipe directory.
         source_dir: Explicit location, tried first when given.
 
     Returns:
-        Path: Corpus root with both setup files, both markup files and the
-        audio.
+        Path: Directory holding ``crowd.tar`` and ``paper_setups.tgz``.
 
     Raises:
         FileNotFoundError: If no candidate is complete.
     """
     checked = []
     for candidate in iter_source_candidates(recipe_root, source_dir):
-        files = [*_SETUP_FILES.values(), *_MARKUP_FILES.values()]
-        if candidate.is_dir() and all((candidate / f).is_file() for f in files):
-            if _complete_archive(candidate) is not None or all(
-                _wav_path(candidate, split, hash_id).is_file()
-                for split in _SETUP_FILES
-                for hash_id, _ in _read_setup(candidate, split)
-            ):
-                return candidate
+        if (candidate / "paper_setups.tgz").is_file() and _complete_archive(
+            candidate
+        ) is not None:
+            return candidate
         checked.append(str(candidate))
     raise FileNotFoundError(
         "Complete Dusha data not found. Checked:\n  "
         + "\n  ".join(checked)
         + f"\nSet ${_CFG['source_env_var']} to a directory holding `crowd.tar` "
-        "and the label files (or the extracted WAVs), or let `prepare_source` "
-        "download them."
+        "and `paper_setups.tgz`, or let `prepare_source` download them."
     )
 
 
@@ -189,7 +184,9 @@ def _download_checked(url: str, destination: Path, size: int) -> Path:
         )
         logger.info("Downloading %s from byte %d of %d", destination.name, have, size)
         try:
-            response = urllib.request.urlopen(request, timeout=120, context=_ssl_context())
+            response = urllib.request.urlopen(
+                request, timeout=120, context=_ssl_context()
+            )
         except urllib.error.URLError as err:
             reason = getattr(err, "reason", None)
             if isinstance(reason, ssl.SSLCertVerificationError) and (
@@ -220,45 +217,6 @@ def _download_checked(url: str, destination: Path, size: int) -> Path:
     return destination
 
 
-def _extract_setups(archive: Path, destination: Path) -> None:
-    """Write the two setup files of ``paper_setups`` into ``destination``.
-
-    The archive is a plain tar although it is named ``.tgz``. Members are read
-    by name and written to paths built here, so no archive path is trusted.
-    """
-    wanted = {str(path): path for path in _SETUP_FILES.values()}
-    with tarfile.open(archive, "r:*") as tar:
-        for name, relpath in wanted.items():
-            member = tar.extractfile(name)
-            if member is None:
-                raise FileNotFoundError(f"{name} is missing from {archive.name}")
-            target = destination / relpath
-            target.parent.mkdir(parents=True, exist_ok=True)
-            with member, target.open("wb") as dst:
-                shutil.copyfileobj(member, dst)
-
-
-def _extract_markup(archive: Path, destination: Path) -> None:
-    """Write the two markup files of ``crowd.tar`` into ``destination``.
-
-    The recordings stay in the archive and are read from it by `build()`.
-    Target paths are built here, not taken from the archive.
-    """
-    wanted = {str(path): destination / path for path in _MARKUP_FILES.values()}
-    seen = 0
-    with tarfile.open(archive) as tar:
-        for member in tar:
-            target = wanted.get(member.name)
-            if target is None or not member.isfile():
-                continue
-            target.parent.mkdir(parents=True, exist_ok=True)
-            with tar.extractfile(member) as src, target.open("wb") as dst:
-                shutil.copyfileobj(src, dst)
-            seen += 1
-    if seen != len(wanted):
-        raise ValueError(f"{archive.name}: found {seen} of {len(wanted)} markup files")
-
-
 def _index_archive(archive: Path) -> dict[str, tuple[int, int]]:
     """Map each WAV member name of ``crowd.tar`` to its ``(offset, size)``.
 
@@ -274,10 +232,7 @@ def _index_archive(archive: Path) -> dict[str, tuple[int, int]]:
 
 
 def _download_source(destination: Path) -> None:
-    """Fetch the setup files and the crowd archive.
-
-    ``crowd.tar`` is kept as it is; only its two markup files are written next
-    to it.
+    """Fetch the setup archive and the crowd archive, kept as published.
 
     Args:
         destination: Directory to download into.
@@ -287,24 +242,21 @@ def _download_source(destination: Path) -> None:
         ValueError: If a download has the wrong size or the archive lacks files.
     """
     destination.mkdir(parents=True, exist_ok=True)
-    if not all((destination / f).is_file() for f in _SETUP_FILES.values()):
-        setups = _download_checked(
+    if not (destination / "paper_setups.tgz").is_file():
+        _download_checked(
             str(_CFG["setups_url"]),
             destination / "paper_setups.tgz",
             int(_CFG["setups_bytes"]),
         )
-        _extract_setups(setups, destination)
-        setups.unlink()
-    crowd = _complete_archive(destination) or _download_checked(
-        str(_CFG["crowd_url"]),
-        destination / "crowd.tar",
-        int(_CFG["crowd_bytes"]),
-    )
-    if not all((destination / f).is_file() for f in _MARKUP_FILES.values()):
-        _extract_markup(crowd, destination)
+    if _complete_archive(destination) is None:
+        _download_checked(
+            str(_CFG["crowd_url"]),
+            destination / "crowd.tar",
+            int(_CFG["crowd_bytes"]),
+        )
 
 
-def _read_source_ids(path: Path) -> dict[str, str]:
+def _read_source_ids(name: str, data: bytes) -> dict[str, str]:
     """Map each ``hash_id`` of a markup file to its ``source_id``.
 
     The markup has one row per annotation, so a ``hash_id`` repeats. The first
@@ -313,10 +265,10 @@ def _read_source_ids(path: Path) -> dict[str, str]:
     only the two ends of each line are read.
     """
     source_ids: dict[str, str] = {}
-    with path.open(encoding="utf-8") as fh:
+    with _text(data) as fh:
         header = fh.readline().rstrip("\r\n").split("\t")
         if header[0] != "hash_id" or header[-1] != "source_id":
-            raise ValueError(f"Unexpected header in {path}: {header}")
+            raise ValueError(f"Unexpected header in {name}: {header}")
         for line in fh:
             fields = line.rstrip("\r\n").split("\t")
             source_ids.setdefault(
@@ -348,14 +300,12 @@ def read_entries(source_root: Path) -> list[dict[str, str]]:
     """Collect the utterances of the two official setup files.
 
     Args:
-        source_root: Corpus root holding the setup files, markup and audio
-            (``crowd.tar`` or the extracted WAVs).
+        source_root: Directory holding ``crowd.tar`` and ``paper_setups.tgz``.
 
     Returns:
         list[dict]: Keys ``utt_id``, ``source_id``, ``split`` (``train`` or
-        ``test``, as published), ``label`` and the audio: ``archive``,
-        ``offset`` and ``size`` when read from ``crowd.tar``, else ``source``
-        (a WAV path).
+        ``test``, as published), ``label`` and where the recording lies in
+        ``crowd.tar``: ``archive``, ``offset`` and ``size``.
 
     Raises:
         ValueError: If an emotion is not in ``emotion_map`` or an utterance
@@ -363,12 +313,19 @@ def read_entries(source_root: Path) -> list[dict[str, str]]:
         FileNotFoundError: If a WAV is missing.
     """
     archive = _complete_archive(source_root)
-    index = _index_archive(archive) if archive is not None else None
+    markup = dict(
+        iter_archive_members(archive, [str(p) for p in _MARKUP_FILES.values()])
+    )
+    index = _index_archive(archive)
     entries = []
     seen: set[str] = set()
     for split in _SETUP_FILES:
-        source_ids = _read_source_ids(source_root / _MARKUP_FILES[split])
-        for hash_id, emotion in _read_setup(source_root, split):
+        markup_name = str(_MARKUP_FILES[split])
+        source_ids = _read_source_ids(markup_name, markup[markup_name])
+        setup = read_archive_member(
+            source_root / "paper_setups.tgz", str(_SETUP_FILES[split])
+        )
+        for hash_id, emotion in _read_setup(setup):
             if emotion not in _EMOTION_MAP:
                 raise ValueError(f"Unknown emotion {emotion!r} for {hash_id}")
             if hash_id in seen:
@@ -380,18 +337,12 @@ def read_entries(source_root: Path) -> list[dict[str, str]]:
                 "split": split,
                 "label": _EMOTION_MAP[emotion],
             }
-            if index is not None:
-                name = f"{_CFG['wav_dirs'][split]}/{hash_id}.wav"
-                if name not in index:
-                    raise FileNotFoundError(f"{name} is missing from {archive}")
-                entry.update(
-                    archive=str(archive), offset=index[name][0], size=index[name][1]
-                )
-            else:
-                wav = _wav_path(source_root, split, hash_id)
-                if not wav.is_file():
-                    raise FileNotFoundError(wav)
-                entry["source"] = str(wav)
+            name = f"{_CFG['wav_dirs'][split]}/{hash_id}.wav"
+            if name not in index:
+                raise FileNotFoundError(f"{name} is missing from {archive}")
+            entry.update(
+                archive=str(archive), offset=index[name][0], size=index[name][1]
+            )
             entries.append(entry)
     conflicting = {str(i) for i in _CFG["conflicting_ids"]}
     missing = conflicting - {e["utt_id"] for e in entries}
@@ -446,10 +397,10 @@ def assign_splits(entries: list[dict[str, str]]) -> dict[str, str]:
     return assignment
 
 
-def _is_target_format(path) -> bool:
-    """Tell whether ``path`` (a path or a file object) is 16 kHz mono 16-bit WAV."""
+def _is_target_format(fh) -> bool:
+    """Tell whether the file object ``fh`` is 16 kHz mono 16-bit WAV."""
     try:
-        with wave.open(path if hasattr(path, "read") else str(path), "rb") as wav:
+        with wave.open(fh, "rb") as wav:
             return (
                 wav.getframerate() == int(_CFG["sampling_rate"])
                 and wav.getnchannels() == 1
@@ -462,13 +413,12 @@ def _is_target_format(path) -> bool:
 class DushaBuilder(DatasetBuilder):
     """Prepare Dusha for the classification recipe.
 
-    `prepare_source` downloads ``crowd.tar`` and keeps it as it is (only the
-    label files are written next to it). `build()` keeps the published
-    train/test partition of the crowd domain and carves the validation set out
-    of train (see :func:`assign_splits`). It reads each listed recording from
-    ``crowd.tar`` and writes it into the output directory (converted with
-    ffmpeg if it is not 16 kHz mono 16-bit). With an extracted tree instead of
-    the archive, a recording in the target format is referenced where it lies.
+    `prepare_source` downloads ``crowd.tar`` and ``paper_setups.tgz`` and
+    keeps them as published. `build()` keeps the published train/test
+    partition of the crowd domain and carves the validation set out of train
+    (see :func:`assign_splits`). It reads the labels and each listed recording
+    from the archives and writes the recording into the output directory
+    (converted with ffmpeg if it is not 16 kHz mono 16-bit).
     """
 
     def is_source_prepared(
@@ -477,7 +427,7 @@ class DushaBuilder(DatasetBuilder):
         source_dir: str | Path | None = None,
         **_kwargs,
     ) -> bool:
-        """Check whether a complete Dusha source tree is reachable."""
+        """Check whether both Dusha archives are reachable."""
         try:
             resolve_source_root(Path(recipe_dir).resolve(), source_dir)
         except FileNotFoundError:
@@ -498,7 +448,7 @@ class DushaBuilder(DatasetBuilder):
                 variable and the recipe-local download directory.
 
         Raises:
-            FileNotFoundError: If the tree is still incomplete afterwards.
+            FileNotFoundError: If an archive is still missing afterwards.
         """
         recipe_root = Path(recipe_dir).resolve()
         if self.is_source_prepared(recipe_dir, source_dir):
@@ -547,70 +497,53 @@ class DushaBuilder(DatasetBuilder):
         assignment = assign_splits(entries)
 
         def locate(entry: dict) -> Path:
+            # The recording is written to the output directory, as it is if
+            # it already has the target format.
             wav = wav_dir / f"{entry['utt_id']}.wav"
-            data = None
-            if "archive" in entry:
-                # Read from crowd.tar: the recording is written to the output
-                # directory, as it is if it already has the target format.
-                if wav.is_file():
-                    return wav
-                with open(entry["archive"], "rb") as fh:
-                    fh.seek(entry["offset"])
-                    data = fh.read(entry["size"])
-                if len(data) != entry["size"]:
-                    raise ValueError(f"Truncated archive: {entry['archive']}")
-                if _is_target_format(io.BytesIO(data)):
-                    wav_dir.mkdir(parents=True, exist_ok=True)
-                    part = wav.with_suffix(wav.suffix + ".part")
-                    part.write_bytes(data)
-                    part.replace(wav)
-                    return wav
-                source_arg = "pipe:0"
-            else:
-                source = Path(entry["source"])
-                if _is_target_format(source):
-                    return source
-                source_arg = str(source)
+            if wav.is_file():
+                return wav
+            with open(entry["archive"], "rb") as fh:
+                fh.seek(entry["offset"])
+                data = fh.read(entry["size"])
+            if len(data) != entry["size"]:
+                raise ValueError(f"Truncated archive: {entry['archive']}")
+            wav_dir.mkdir(parents=True, exist_ok=True)
+            part = wav.with_suffix(wav.suffix + ".part")
+            if _is_target_format(io.BytesIO(data)):
+                part.write_bytes(data)
+                part.replace(wav)
+                return wav
             ffmpeg = shutil.which("ffmpeg")
             if ffmpeg is None:
                 raise FileNotFoundError(
                     f"ffmpeg is required to convert {entry['utt_id']} to 16 kHz mono"
                 )
-            if not wav.is_file():
-                wav_dir.mkdir(parents=True, exist_ok=True)
-                part = wav.with_suffix(wav.suffix + ".part")
-                subprocess.run(
-                    [
-                        ffmpeg,
-                        "-i",
-                        source_arg,
-                        "-ac",
-                        "1",
-                        "-ar",
-                        sampling_rate,
-                        "-f",
-                        "wav",
-                        "-y",
-                        "-hide_banner",
-                        "-loglevel",
-                        "error",
-                        str(part),
-                    ],
-                    input=data,
-                    check=True,
-                )
-                part.replace(wav)
+            subprocess.run(
+                [
+                    ffmpeg,
+                    "-i",
+                    "pipe:0",
+                    "-ac",
+                    "1",
+                    "-ar",
+                    sampling_rate,
+                    "-f",
+                    "wav",
+                    "-y",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    str(part),
+                ],
+                input=data,
+                check=True,
+            )
+            part.replace(wav)
             return wav
 
         with ThreadPoolExecutor(max_workers=int(_CFG["num_workers"])) as pool:
             wavs = list(pool.map(locate, entries))
-        n_written = sum(1 for wav in wavs if wav.is_relative_to(wav_dir))
-        logger.info(
-            "%d of %d recordings written to %s (the others are referenced in place)",
-            n_written,
-            len(wavs),
-            wav_dir,
-        )
+        logger.info("%d recordings written to %s", len(wavs), wav_dir)
 
         rows: dict[str, list[tuple[str, str, str]]] = {
             split: [] for split in _CFG["manifest_paths"]

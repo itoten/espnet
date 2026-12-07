@@ -9,9 +9,11 @@ is `anger`/`sadness`).
 The [Quechua Collao corpus](https://doi.org/10.6084/m9.figshare.20292516) is
 12,420 recordings by six actors performing 230 script items in nine emotions.
 Labels come from `Data/Data/Data.xlsx`, read as a zip of XML rather than
-adding a spreadsheet dependency. `QUECHUA` points at an existing corpus tree,
-or where to download it to; the figshare archive is checked against its
-published MD5.
+adding a spreadsheet dependency. The figshare archive
+(`Quechua_Collao_Corpus.zip`) is checked against its published MD5 and kept as
+downloaded; `create_dataset` reads the table and the recordings straight from
+it without extracting. `QUECHUA` points at the directory holding that zip, or
+where to download it to.
 
 No partition is published; speakers are dealt out in order (a1-a4 train, a5
 valid, a6 test) after the metadata repairs `dataset/config.yaml` documents

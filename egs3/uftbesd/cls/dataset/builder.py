@@ -4,18 +4,18 @@ from __future__ import annotations
 
 import csv
 import hashlib
-import urllib.request
 import logging
 import os
 import shutil
 import subprocess
-import zipfile
+import urllib.request
 from importlib import resources
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from random import Random
 from typing import Iterator
 
 from espnet3.components.data.dataset_builder import DatasetBuilder
+from espnet3.utils.archive_utils import iter_archive_members, list_archive_members
 from espnet3.utils.config_utils import load_config_with_defaults
 
 logger = logging.getLogger(__name__)
@@ -34,14 +34,14 @@ _EMOTION_MAP = {str(k): str(v) for k, v in _CFG["emotion_map"].items()}
 def iter_source_candidates(
     recipe_root: Path, source_dir: str | Path | None = None
 ) -> Iterator[Path]:
-    """Yield the directories that may hold the UFTBESD source tree, in order.
+    """Yield the directories that may hold the UFTBESD files, in order.
 
     Args:
         recipe_root: Resolved recipe directory.
         source_dir: Explicit location, tried first when given.
 
     Yields:
-        Path: Candidate corpus roots, most specific first.
+        Path: Candidate directories for ``labels_csv`` and ``archive_name``.
     """
     if source_dir:
         yield Path(source_dir).expanduser()
@@ -51,35 +51,35 @@ def iter_source_candidates(
     yield recipe_root / _CFG["dataset_path"]
 
 
-def resolve_source_root(
+def resolve_source_archive(
     recipe_root: Path, source_dir: str | Path | None = None
 ) -> Path:
-    """Return the first candidate holding the label table and every recording.
+    """Return the first candidate directory's copy of the corpus archive.
+
+    The metadata CSV (``labels_csv``) must sit next to it.
 
     Args:
         recipe_root: Resolved recipe directory.
         source_dir: Explicit location, tried first when given.
 
     Returns:
-        Path: Corpus root holding the metadata CSV and the wav files.
+        Path: The archive as published (``archive_name``).
 
     Raises:
-        FileNotFoundError: If no candidate is complete.
+        FileNotFoundError: If no candidate holds both files.
     """
+    archive_name = str(_CFG["archive_name"])
     checked = []
     for candidate in iter_source_candidates(recipe_root, source_dir):
-        if (
-            candidate.is_dir()
-            and (candidate / str(_CFG["labels_csv"])).is_file()
-            and sum(1 for _ in candidate.rglob("*.wav")) >= _CFG["expected_files"]
-        ):
-            return candidate
+        archive = candidate / archive_name
+        if archive.is_file() and (candidate / str(_CFG["labels_csv"])).is_file():
+            return archive
         checked.append(str(candidate))
     raise FileNotFoundError(
-        "Complete UFTBESD corpus not found. Checked:\n  "
+        "UFTBESD files not found. Checked:\n  "
         + "\n  ".join(checked)
         + f"\nSet ${_CFG['source_env_var']} to a directory holding "
-        f"`{_CFG['labels_csv']}` and the extracted wav files, or let "
+        f"`{_CFG['labels_csv']}` and `{archive_name}`, or let "
         "`prepare_source` download them from Mendeley Data."
     )
 
@@ -106,15 +106,6 @@ def _fetch(url: str, path: Path) -> None:
         shutil.copyfileobj(resp, out)
 
 
-def _md5(path: Path) -> str:
-    """Return the MD5 hex digest of a file, read in chunks."""
-    digest = hashlib.md5()
-    with path.open("rb") as fh:
-        for chunk in iter(lambda: fh.read(1 << 20), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
 def _sha256(path: Path) -> str:
     """Return the SHA-256 hex digest of a file, read in chunks."""
     digest = hashlib.sha256()
@@ -124,16 +115,34 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _download_source(destination: Path) -> None:
-    """Fetch the metadata CSV and the archive, then unpack the wav files.
+def _verify(destination: Path) -> None:
+    """Check the downloaded files against their published SHA-256.
 
     Args:
-        destination: Directory to download into and unpack under.
+        destination: Directory holding the files.
+
+    Raises:
+        ValueError: If a checksum does not match.
+    """
+    for item in _CFG["files"]:
+        name = str(item["name"])
+        digest = _sha256(destination / name)
+        if digest != str(item["sha256"]):
+            raise ValueError(
+                f"SHA-256 mismatch for {name}: {digest}. Delete it and let "
+                "`prepare_source` fetch it again."
+            )
+
+
+def _download_source(destination: Path) -> None:
+    """Fetch the metadata CSV and the archive, keeping them as published.
+
+    Args:
+        destination: Directory to download into.
 
     Raises:
         urllib.error.URLError: If a download fails.
         ValueError: If a checksum does not match.
-        zipfile.BadZipFile: If the archive cannot be extracted.
     """
     destination.mkdir(parents=True, exist_ok=True)
     for item in _CFG["files"]:
@@ -145,37 +154,44 @@ def _download_source(destination: Path) -> None:
         if digest != str(item["sha256"]):
             raise ValueError(f"SHA-256 mismatch for {name}: {digest}")
         part.rename(target)
-    archive_path = destination / str(_CFG["archive_name"])
-    logger.info("Extracting %s", archive_path.name)
-    with zipfile.ZipFile(archive_path) as zf:
-        zf.extractall(destination / "extracted")
-    if _CFG.get("remove_archive", False):
-        archive_path.unlink(missing_ok=True)
 
 
-def read_entries(source_root: Path) -> list[dict[str, str]]:
+def read_entries(archive: Path) -> list[dict[str, str]]:
     """Read the metadata table into one row per recording.
 
-    Files named in ``exclude_files`` are skipped.
+    Recordings are matched to the table by file name, wherever they sit in the
+    archive. Files named in ``exclude_files`` are skipped.
 
     Args:
-        source_root: Corpus root from :func:`resolve_source_root`.
+        archive: Corpus archive; the metadata CSV sits next to it.
 
     Returns:
-        list[dict[str, str]]: Keys ``utt_id``, ``source``, ``speaker`` and
-        ``label``.
+        list[dict[str, str]]: Keys ``utt_id``, ``source`` (member name),
+        ``speaker`` and ``label``.
 
     Raises:
         ValueError: If an emotion is not in ``emotion_map``, a file name
-            appears twice, an excluded name is not in the table, or two
-            remaining recordings are byte-identical.
-        FileNotFoundError: If a recording named in the table is absent.
+            appears twice, or an excluded name is not in the table.
+        FileNotFoundError: If the archive holds fewer than ``expected_files``
+            recordings, or a recording named in the table is absent.
     """
-    wavs = {p.name: p for p in source_root.rglob("*.wav")}
+    members = [
+        name
+        for name in list_archive_members(archive)
+        if name.endswith(".wav")
+        and "__MACOSX" not in name.split("/")
+        and not PurePosixPath(name).name.startswith("._")
+    ]
+    if len(members) < int(_CFG["expected_files"]):
+        raise FileNotFoundError(
+            f"{archive} holds {len(members)} wav file(s); expected "
+            f"{_CFG['expected_files']}. Download it again."
+        )
+    wavs = {PurePosixPath(name).name: name for name in members}
     excluded = set(_CFG["exclude_files"])
     entries = []
     seen: set[str] = set()
-    with (source_root / str(_CFG["labels_csv"])).open(
+    with (archive.parent / str(_CFG["labels_csv"])).open(
         "r", encoding="utf-8-sig", newline=""
     ) as fh:
         for row in csv.DictReader(fh):
@@ -199,33 +215,19 @@ def read_entries(source_root: Path) -> list[dict[str, str]]:
             entries.append(
                 {
                     "utt_id": f"uftbesd-{Path(name).stem}",
-                    "source": str(wavs[name]),
+                    "source": wavs[name],
                     "speaker": row["speaker_id"].strip(),
                     "label": _EMOTION_MAP[emotion],
                 }
             )
     if excluded:
         raise ValueError(f"`exclude_files` names not in the table: {sorted(excluded)}")
-    _check_no_duplicates(entries)
     logger.info(
         "Read %d utterance(s) from %d speaker(s)",
         len(entries),
         len({e["speaker"] for e in entries}),
     )
     return entries
-
-
-def _check_no_duplicates(entries: list[dict[str, str]]) -> None:
-    """Raise if two recordings are byte-identical, which would leak across splits."""
-    owner: dict[str, str] = {}
-    for entry in entries:
-        digest = _md5(Path(entry["source"]))
-        if digest in owner:
-            raise ValueError(
-                f"Identical audio: {entry['utt_id']} and {owner[digest]}; "
-                "add one of them to `exclude_files`"
-            )
-        owner[digest] = entry["utt_id"]
 
 
 def assign_splits(entries: list[dict[str, str]]) -> dict[str, str]:
@@ -290,9 +292,9 @@ class UftbesdBuilder(DatasetBuilder):
         source_dir: str | Path | None = None,
         **_kwargs,
     ) -> bool:
-        """Check whether a UFTBESD source tree is reachable."""
+        """Check whether the metadata CSV and the archive are reachable."""
         try:
-            resolve_source_root(Path(recipe_dir).resolve(), source_dir)
+            resolve_source_archive(Path(recipe_dir).resolve(), source_dir)
         except FileNotFoundError:
             return False
         return True
@@ -303,7 +305,10 @@ class UftbesdBuilder(DatasetBuilder):
         source_dir: str | Path | None = None,
         **_kwargs,
     ) -> None:
-        """Download and unpack the corpus unless it is already available.
+        """Download the corpus files unless they are already available.
+
+        The archive is kept as published; `build()` reads the recordings from
+        it without extracting them.
 
         Args:
             recipe_dir: Recipe directory, used to resolve relative locations.
@@ -311,7 +316,8 @@ class UftbesdBuilder(DatasetBuilder):
                 variable and the recipe-local download directory.
 
         Raises:
-            FileNotFoundError: If the tree is still incomplete afterwards.
+            FileNotFoundError: If a file is still missing afterwards.
+            ValueError: If a file fails its checksum.
         """
         recipe_root = Path(recipe_dir).resolve()
         if self.is_source_prepared(recipe_dir, source_dir):
@@ -320,7 +326,7 @@ class UftbesdBuilder(DatasetBuilder):
 
         destination = next(iter_source_candidates(recipe_root, source_dir))
         _download_source(destination)
-        resolve_source_root(recipe_root, source_dir)
+        resolve_source_archive(recipe_root, source_dir)
 
     def is_built(self, recipe_dir: str | Path, **_kwargs) -> bool:
         """Check whether every split manifest already exists."""
@@ -347,7 +353,7 @@ class UftbesdBuilder(DatasetBuilder):
             subprocess.CalledProcessError: If a resample fails.
         """
         recipe_root = Path(recipe_dir).resolve()
-        source_root = resolve_source_root(recipe_root, source_dir)
+        archive = resolve_source_archive(recipe_root, source_dir)
         data_root = resolve_data_root(recipe_root)
 
         ffmpeg = shutil.which("ffmpeg")
@@ -360,36 +366,57 @@ class UftbesdBuilder(DatasetBuilder):
         wav_dir.mkdir(parents=True, exist_ok=True)
         sampling_rate = str(_CFG["sampling_rate"])
 
-        entries = read_entries(source_root)
+        _verify(archive.parent)
+        entries = read_entries(archive)
         assignment = assign_splits(entries)
+
+        # One pass over the archive: every recording is hashed (byte-identical
+        # audio would leak across splits), and the missing ones are converted.
+        by_member = {entry["source"]: entry for entry in entries}
+        owner: dict[str, str] = {}
+        converted = 0
+        for name, data in iter_archive_members(archive, by_member):
+            utt_id = by_member[name]["utt_id"]
+            digest = hashlib.md5(data).hexdigest()
+            if digest in owner:
+                raise ValueError(
+                    f"Identical audio: {utt_id} and {owner[digest]}; "
+                    "add one of them to `exclude_files`"
+                )
+            owner[digest] = utt_id
+            wav = wav_dir / f"{utt_id}.wav"
+            if wav.is_file():
+                continue
+            part = wav.with_suffix(wav.suffix + ".part")
+            subprocess.run(
+                [
+                    ffmpeg,
+                    "-i",
+                    "pipe:0",
+                    "-ac",
+                    "1",
+                    "-ar",
+                    sampling_rate,
+                    "-f",
+                    "wav",
+                    "-y",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    str(part),
+                ],
+                input=data,
+                check=True,
+            )
+            part.replace(wav)
+            converted += 1
+        logger.info("Converted %d recording(s) from %s", converted, archive.name)
 
         rows: dict[str, list[tuple[str, str, str]]] = {
             split: [] for split in _CFG["manifest_paths"]
         }
         for entry in entries:
             wav = wav_dir / f"{entry['utt_id']}.wav"
-            if not wav.is_file():
-                part = wav.with_suffix(wav.suffix + ".part")
-                subprocess.run(
-                    [
-                        ffmpeg,
-                        "-i",
-                        entry["source"],
-                        "-ac",
-                        "1",
-                        "-ar",
-                        sampling_rate,
-                        "-f",
-                        "wav",
-                        "-y",
-                        "-hide_banner",
-                        "-loglevel",
-                        "error",
-                        str(part),
-                    ],
-                    check=True,
-                )
-                part.replace(wav)
             rows[assignment[entry["utt_id"]]].append(
                 (entry["utt_id"], str(wav.resolve()), entry["label"])
             )

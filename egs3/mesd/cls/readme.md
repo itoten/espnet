@@ -26,7 +26,7 @@ drops the one valid utterance shorter than 0.2 s (0.199 s).
 Two environment variables control where the data lives. Both are optional and
 default to `download/` and `data/` under the recipe.
 
-- `MESD` — an extracted copy of the release, or where to download it to
+- `MESD` — the directory holding `cy34mh68j9-5.zip` (kept as downloaded, not extracted), or where to download it to
 - `MESD_OUTPUT` — where the resampled audio and manifests are written
 
 ## The data
@@ -71,8 +71,11 @@ How these were counted: the emotion field of each file name `<Emotion>_<voice>_<
 
 ## Download
 
-`prepare_source` downloads version 5 of the dataset as one zip (101 MB) from
-[Mendeley Data](https://data.mendeley.com/datasets/cy34mh68j9/5). The corpus is
+`prepare_source` downloads version 5 of the dataset as one zip (101 MB,
+`cy34mh68j9-5.zip`) from
+[Mendeley Data](https://data.mendeley.com/datasets/cy34mh68j9/5) and keeps it as
+it is; `create_dataset` reads the recordings straight from the zip. Mendeley
+Data publishes no checksum for this zip, so none is checked. The corpus is
 CC BY 4.0.
 
 ## Splits

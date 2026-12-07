@@ -1,14 +1,19 @@
 builder:
   # Source layout ---------------------------------------------------------
+  # The published zip is kept as it is and read without extracting it. Its
+  # recordings are
   # `Actor_NN/03-01-<emotion>-<intensity>-<statement>-<repetition>-<actor>.wav`.
+  # Point `RAVDESS` at the directory holding `archive_name`, or let the recipe
+  # download it into `<recipe_dir>/download`.
   source_env_var: RAVDESS
   dataset_path: download
 
   # Download --------------------------------------------------------------
   # Zenodo record 1188976, CC BY-NC-SA 4.0. Only the speech, audio-only archive.
+  # The md5 is the one the record lists.
   base_url: https://zenodo.org/api/records/1188976/files
   archive_name: Audio_Speech_Actors_01-24.zip
-  remove_archive: true
+  archive_md5: bc696df654c87fed845eb13823edef8a
 
   # Labels ----------------------------------------------------------------
   # The file name's 2-digit emotion code to manifest label.

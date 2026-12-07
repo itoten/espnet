@@ -93,14 +93,15 @@ participant.
 Two environment variables control where the data lives. Both are optional and
 default to `download/` and `data/` under the recipe.
 
-- `YSED` — the directory holding the `YSED/<emotion>/` folders, or where to download it to
+- `YSED` — the directory holding `YSED-v1.0.0.zip` (kept as downloaded, not extracted), or where to download it to
 - `YSED_OUTPUT` — where the converted audio and manifests are written
 
 ## Download
 
 `prepare_source` downloads `YSED-v1.0.0.zip` (506 MB) from Zenodo, checks it against
-the MD5 Zenodo lists, drops the archive's top-level folder while extracting, and
-counts the 1,432 files. The zip is deleted afterwards. The release is CC BY 4.0.
+the MD5 Zenodo lists, and keeps it as it is; `create_dataset` reads the 1,432
+recordings straight from the zip (ignoring its top-level folder). The release is
+CC BY 4.0.
 
 ## Splits
 
@@ -122,12 +123,12 @@ for part of this one, so treat it as an upper bound.
 
 | step | time |
 |---|---|
-| `prepare_source` (download of the 506 MB zip, MD5 check, extraction) | 10 min 10 s |
+| `prepare_source` (download of the 506 MB zip and MD5 check; measured when it still extracted the zip) | 10 min 10 s |
 | `create_dataset` (conversion to 16 kHz, one file at a time) | 88.6 s |
 | `remove_long_short` | 18.2 s |
 | the whole `create_dataset remove_long_short prepare_labels` command | 1 min 55 s (includes starting `pixi` and Python) |
 
-The extracted audio takes 667 MB and the converted data 114 MB.
+The zip takes 506 MB and the converted data 114 MB.
 
 ## Listening test
 

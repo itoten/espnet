@@ -5,9 +5,16 @@ FC head) on cremad alone, and scores it on cremad's own test split (6
 classes: `angry`/`disgust`/`fear`/`happy`/`neutral`/`sad`).
 
 [CREMA-D](https://github.com/CheyneyComputerScience/CREMA-D) is already
-16 kHz mono WAV, so nothing is converted. The label comes from the file name
+16 kHz mono WAV, so nothing is converted: `create_dataset` copies each file
+unchanged into `wav/` of the output. The label comes from the file name
 (`<actor>_<sentence>_<emotion>_<intensity>.wav`); no annotation file is read.
-`CREMAD` points at an existing corpus tree, or where to clone it to.
+The corpus is a GitHub repository with the audio in Git LFS, not an archive.
+`prepare_source` clones it shallowly (git-lfs is needed), fetches only the
+7,442 files of `AudioWAV/`, and packs them with `LICENSE.txt` and `README.md`
+into one uncompressed tar, `cremad_001.tar`, with members named by their path in
+the repository (`AudioWAV/<name>.wav`); the clone is then removed.
+`create_dataset` reads the files from the tar without extracting it. `CREMAD` is
+the directory holding `cremad_001.tar`, or where to download and pack it to.
 
 The corpus has no official partition. Speaker ids are sorted and dealt out to
 train/valid/test, which keeps the split reproducible from the corpus alone;

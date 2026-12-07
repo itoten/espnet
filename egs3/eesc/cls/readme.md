@@ -111,14 +111,16 @@ clip expresses its emotion in the voice is unknown. The recipe uses only the aud
 Two environment variables control where the data lives. Both are optional and
 default to `download/` and `data/` under the recipe.
 
-- `EESC` — the directory holding the extracted `*.wav` and `*.TextGrid` files, or where to download them to
+- `EESC` — the directory holding `ekorpus.zip` (kept as downloaded, not extracted), or where to download it to
 - `EESC_OUTPUT` — where the converted audio and manifests are written
 
 ## Download
 
 `prepare_source` downloads `ekorpus.zip` (277 MB, md5-checked) from
-[figshare](https://doi.org/10.6084/m9.figshare.25249744) and extracts the `.wav` and
-`.TextGrid` files. Measured on one run: `prepare_source` took about 3 minutes
+[figshare](https://doi.org/10.6084/m9.figshare.25249744) and keeps it as it is;
+`create_dataset` reads the `.wav` and `.TextGrid` files straight from the zip.
+Measured on one run, when the recipe still extracted the archive:
+`prepare_source` took about 3 minutes
 (a plain `curl` of the zip alone took 93 seconds; another download was running at
 the same time); `create_dataset`, `remove_long_short` and `prepare_labels`
 together took about 85 seconds.

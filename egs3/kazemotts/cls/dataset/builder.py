@@ -8,14 +8,14 @@ import os
 import re
 import shutil
 import subprocess
-import zipfile
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from importlib import resources
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from random import Random
 from typing import Iterator
 
 from espnet3.components.data.dataset_builder import DatasetBuilder
+from espnet3.utils.archive_utils import iter_archive_members, list_archive_members
 from espnet3.utils.config_utils import load_config_with_defaults
 from espnet3.utils.download_utils import download_url
 
@@ -38,14 +38,14 @@ _EMOTION_MAP = {str(k): str(v) for k, v in _CFG["emotion_map"].items()}
 def iter_source_candidates(
     recipe_root: Path, source_dir: str | Path | None = None
 ) -> Iterator[Path]:
-    """Yield the directories that may hold the KazEmoTTS source tree, in order.
+    """Yield the directories that may hold the KazEmoTTS archive, in order.
 
     Args:
         recipe_root: Resolved recipe directory.
         source_dir: Explicit location, tried first when given.
 
     Yields:
-        Path: Candidate corpus roots, most specific first.
+        Path: Candidate directories for ``archive_name``.
     """
     if source_dir:
         yield Path(source_dir).expanduser()
@@ -55,40 +55,33 @@ def iter_source_candidates(
     yield recipe_root / _CFG["dataset_path"]
 
 
-def resolve_source_root(
+def resolve_source_archive(
     recipe_root: Path, source_dir: str | Path | None = None
 ) -> Path:
-    """Return the first candidate holding all KazEmoTTS recordings.
-
-    Recordings are searched recursively below each candidate.
+    """Return the first candidate directory's copy of the corpus archive.
 
     Args:
         recipe_root: Resolved recipe directory.
         source_dir: Explicit location, tried first when given.
 
     Returns:
-        Path: Corpus root with at least ``expected_files`` recordings below it.
+        Path: The archive as published (``archive_name``).
 
     Raises:
-        FileNotFoundError: If no candidate holds ``expected_files`` recordings.
+        FileNotFoundError: If no candidate holds the archive.
     """
+    archive_name = str(_CFG["archive_name"])
     checked = []
     for candidate in iter_source_candidates(recipe_root, source_dir):
-        if (
-            candidate.is_dir()
-            and sum(
-                1 for wav in candidate.rglob("*.wav") if FILENAME_RE.match(wav.name)
-            )
-            >= _CFG["expected_files"]
-        ):
-            return candidate
-        checked.append(str(candidate))
+        archive = candidate / archive_name
+        if archive.is_file():
+            return archive
+        checked.append(str(archive))
     raise FileNotFoundError(
-        "Complete KazEmoTTS audio not found. Checked:\n  "
+        "KazEmoTTS archive not found. Checked:\n  "
         + "\n  ".join(checked)
-        + f"\nSet ${_CFG['source_env_var']} to a directory holding the "
-        "extracted KazEmoTTS archive, or let `prepare_source` download it "
-        "from Hugging Face."
+        + f"\nSet ${_CFG['source_env_var']} to the directory holding "
+        f"{archive_name}, or let `prepare_source` download it from Hugging Face."
     )
 
 
@@ -107,34 +100,6 @@ def resolve_data_root(recipe_root: Path) -> Path:
     return recipe_root / _CFG["data_path"]
 
 
-def _extract_zip(archive: Path, destination: Path) -> None:
-    """Extract the WAV files of a zip archive into ``destination``.
-
-    ``espnet3.utils.download_utils`` only extracts gzipped tar archives, so
-    this is done here. The ``.txt`` transcripts are not needed; only ``.wav``
-    members are written, and each is checked against the destination first:
-    ``ZipFile.extract`` does not reject absolute paths or ``..`` components on
-    its own.
-
-    Args:
-        archive: Archive to read.
-        destination: Directory to extract into.
-
-    Raises:
-        ValueError: If a member would be written outside ``destination``.
-        zipfile.BadZipFile: If the archive is invalid.
-    """
-    logger.info("Extracting %s", archive.name)
-    destination = destination.resolve()
-    with zipfile.ZipFile(archive) as zf:
-        members = [info for info in zf.infolist() if info.filename.endswith(".wav")]
-        for info in members:
-            if not (destination / info.filename).resolve().is_relative_to(destination):
-                raise ValueError(f"{archive.name} escapes its destination: {info}")
-        for info in members:
-            zf.extract(info, path=destination)
-
-
 def _sha256sum(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as fh:
@@ -143,55 +108,85 @@ def _sha256sum(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _download_source(destination: Path) -> None:
-    """Fetch and unpack the archive.
+def _verify_sha256(archive: Path) -> None:
+    """Check the archive against the LFS hash shown on the Hub.
 
     Args:
-        destination: Directory to unpack into.
+        archive: Archive to read.
+
+    Raises:
+        ValueError: If the digest does not match.
+    """
+    digest = _sha256sum(archive)
+    if digest != str(_CFG["sha256"]):
+        raise ValueError(
+            f"{archive.name}: sha256 {digest} does not match {_CFG['sha256']}. "
+            "Delete it and let this stage fetch it again."
+        )
+    logger.info("Checksum verified: %s", digest)
+
+
+def _download_source(destination: Path) -> None:
+    """Fetch and verify the archive, keeping it as published.
+
+    Args:
+        destination: Directory to store the archive in.
 
     Raises:
         urllib.error.URLError: If the download fails.
         ValueError: If the download does not match its published checksum.
-        zipfile.BadZipFile: If the archive cannot be extracted.
     """
     destination.mkdir(parents=True, exist_ok=True)
     archive_path = destination / str(_CFG["archive_name"])
     part = archive_path.with_suffix(archive_path.suffix + ".part")
     download_url(str(_CFG["archive_url"]), part, logger=logger)
-    digest = _sha256sum(part)
-    if digest != str(_CFG["sha256"]):
-        raise ValueError(
-            f"{part.name}: sha256 {digest} does not match {_CFG['sha256']}"
-        )
+    _verify_sha256(part)
     part.rename(archive_path)
-    _extract_zip(archive_path, destination)
-    if _CFG.get("remove_archive", False):
-        archive_path.unlink(missing_ok=True)
 
 
-def read_entries(source_root: Path) -> list[dict[str, str]]:
-    """Collect the recordings, taking the label from the file name.
+def read_entries(archive: Path) -> list[dict[str, str]]:
+    """Collect the recordings of the archive, taking the label from the name.
 
     Each file sits in ``<narrator>/<train|eval>/``. The narrator folder must
     agree with the file name, and the folder name gives the official split.
 
     Args:
-        source_root: Corpus root with the narrator folders somewhere below it.
+        archive: Corpus archive.
 
     Returns:
-        list[dict[str, str]]: Keys ``utt_id``, ``source``, ``speaker``,
-        ``label`` and ``official`` (``train`` or ``test``).
+        list[dict[str, str]]: Keys ``utt_id``, ``source`` (member name),
+        ``speaker``, ``label`` and ``official`` (``train`` or ``test``).
 
     Raises:
         ValueError: If a file name is unexpected, an emotion or split folder is
             unknown, the narrator folder disagrees with the file name, or two
             files get the same utterance id.
-        FileNotFoundError: If no recording is found.
+        FileNotFoundError: If the archive holds fewer than ``expected_files``
+            recordings.
     """
     official = {str(k): str(v) for k, v in _CFG["official_splits"].items()}
+    members = sorted(
+        (
+            name
+            for name in list_archive_members(archive)
+            if name.endswith(".wav")
+            and "__MACOSX" not in name.split("/")
+            and not PurePosixPath(name).name.startswith("._")
+        ),
+        key=PurePosixPath,
+    )
+    n_matching = sum(
+        1 for name in members if FILENAME_RE.match(PurePosixPath(name).name)
+    )
+    if n_matching < int(_CFG["expected_files"]):
+        raise FileNotFoundError(
+            f"{archive} holds {n_matching} recording(s); expected "
+            f"{_CFG['expected_files']}. Download it again."
+        )
     entries = []
-    seen: dict[str, Path] = {}
-    for wav in sorted(source_root.rglob("*.wav")):
+    seen: dict[str, str] = {}
+    for name in members:
+        wav = PurePosixPath(name)
         fields = FILENAME_RE.match(wav.name)
         if fields is None:
             raise ValueError(f"Unexpected file name: {wav}")
@@ -207,18 +202,18 @@ def read_entries(source_root: Path) -> list[dict[str, str]]:
         utt_id = f"kazemotts-{wav.stem}"
         if utt_id in seen:
             raise ValueError(f"Duplicate utterance id: {wav} and {seen[utt_id]}")
-        seen[utt_id] = wav
+        seen[utt_id] = name
         entries.append(
             {
                 "utt_id": utt_id,
-                "source": str(wav),
+                "source": name,
                 "speaker": fields["speaker"],
                 "label": _EMOTION_MAP[fields["emotion"]],
                 "official": official[wav.parent.name],
             }
         )
     if not entries:
-        raise FileNotFoundError(f"No KazEmoTTS audio under {source_root}")
+        raise FileNotFoundError(f"No KazEmoTTS audio in {archive}")
     logger.info(
         "Read %d utterance(s) from %d speaker(s)",
         len(entries),
@@ -282,9 +277,9 @@ class KazEmoTTSBuilder(DatasetBuilder):
         source_dir: str | Path | None = None,
         **_kwargs,
     ) -> bool:
-        """Check whether a KazEmoTTS source tree is reachable."""
+        """Check whether the KazEmoTTS archive is reachable."""
         try:
-            resolve_source_root(Path(recipe_dir).resolve(), source_dir)
+            resolve_source_archive(Path(recipe_dir).resolve(), source_dir)
         except FileNotFoundError:
             return False
         return True
@@ -295,7 +290,10 @@ class KazEmoTTSBuilder(DatasetBuilder):
         source_dir: str | Path | None = None,
         **_kwargs,
     ) -> None:
-        """Download and unpack the corpus unless it is already available.
+        """Download the corpus archive unless it is already available.
+
+        The archive is kept as published; `build()` reads the recordings from
+        it without extracting them.
 
         Args:
             recipe_dir: Recipe directory, used to resolve relative locations.
@@ -303,7 +301,7 @@ class KazEmoTTSBuilder(DatasetBuilder):
                 variable and the recipe-local download directory.
 
         Raises:
-            FileNotFoundError: If the tree is still incomplete afterwards.
+            FileNotFoundError: If the archive is still missing afterwards.
         """
         recipe_root = Path(recipe_dir).resolve()
         if self.is_source_prepared(recipe_dir, source_dir):
@@ -312,7 +310,7 @@ class KazEmoTTSBuilder(DatasetBuilder):
 
         destination = next(iter_source_candidates(recipe_root, source_dir))
         _download_source(destination)
-        resolve_source_root(recipe_root, source_dir)
+        resolve_source_archive(recipe_root, source_dir)
 
     def is_built(self, recipe_dir: str | Path, **_kwargs) -> bool:
         """Check whether every split manifest already exists."""
@@ -330,7 +328,8 @@ class KazEmoTTSBuilder(DatasetBuilder):
     ) -> None:
         """Resample the recordings and write one TSV manifest per split.
 
-        Recordings are converted by ``num_workers`` ffmpeg processes at a time.
+        The archive is read in one pass; recordings are converted by
+        ``num_workers`` ffmpeg processes at a time.
 
         Args:
             recipe_dir: Recipe directory, used to resolve relative locations.
@@ -338,10 +337,11 @@ class KazEmoTTSBuilder(DatasetBuilder):
 
         Raises:
             FileNotFoundError: If the corpus or ``ffmpeg`` cannot be found.
+            ValueError: If the archive fails its checksum.
             subprocess.CalledProcessError: If a resample fails.
         """
         recipe_root = Path(recipe_dir).resolve()
-        source_root = resolve_source_root(recipe_root, source_dir)
+        archive = resolve_source_archive(recipe_root, source_dir)
         data_root = resolve_data_root(recipe_root)
 
         ffmpeg = shutil.which("ffmpeg")
@@ -354,42 +354,60 @@ class KazEmoTTSBuilder(DatasetBuilder):
         wav_dir.mkdir(parents=True, exist_ok=True)
         sampling_rate = str(_CFG["sampling_rate"])
 
-        entries = read_entries(source_root)
+        _verify_sha256(archive)
+        entries = read_entries(archive)
         assignment = assign_splits(entries)
+
+        def convert(wav: Path, data: bytes) -> None:
+            part = wav.with_suffix(wav.suffix + ".part")
+            subprocess.run(
+                [
+                    ffmpeg,
+                    "-i",
+                    "pipe:0",
+                    "-ac",
+                    "1",
+                    "-ar",
+                    sampling_rate,
+                    "-f",
+                    "wav",
+                    "-y",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    str(part),
+                ],
+                input=data,
+                check=True,
+            )
+            part.replace(wav)
+
+        by_member = {entry["source"]: entry for entry in entries}
+        pending = [
+            name
+            for name, entry in by_member.items()
+            if not (wav_dir / f"{entry['utt_id']}.wav").is_file()
+        ]
+        logger.info("Converting %d recording(s) from %s", len(pending), archive.name)
+        workers = int(_CFG["num_workers"])
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            running: set = set()
+            for name, data in iter_archive_members(archive, pending):
+                # Bound the recordings held in memory while ffmpeg catches up.
+                if len(running) >= 2 * workers:
+                    done, running = wait(running, return_when=FIRST_COMPLETED)
+                    for future in done:
+                        future.result()
+                wav = wav_dir / f"{by_member[name]['utt_id']}.wav"
+                running.add(pool.submit(convert, wav, data))
+            for future in running:
+                future.result()
 
         rows: dict[str, list[tuple[str, str, str]]] = {
             split: [] for split in _CFG["manifest_paths"]
         }
-
-        def convert(entry: dict[str, str]) -> Path:
+        for entry in entries:
             wav = wav_dir / f"{entry['utt_id']}.wav"
-            if not wav.is_file():
-                part = wav.with_suffix(wav.suffix + ".part")
-                subprocess.run(
-                    [
-                        ffmpeg,
-                        "-i",
-                        entry["source"],
-                        "-ac",
-                        "1",
-                        "-ar",
-                        sampling_rate,
-                        "-f",
-                        "wav",
-                        "-y",
-                        "-hide_banner",
-                        "-loglevel",
-                        "error",
-                        str(part),
-                    ],
-                    check=True,
-                )
-                part.replace(wav)
-            return wav
-
-        with ThreadPoolExecutor(max_workers=int(_CFG["num_workers"])) as pool:
-            wavs = list(pool.map(convert, entries))
-        for entry, wav in zip(entries, wavs):
             rows[assignment[entry["utt_id"]]].append(
                 (entry["utt_id"], str(wav.resolve()), entry["label"])
             )

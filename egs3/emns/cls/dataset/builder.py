@@ -7,13 +7,13 @@ import logging
 import os
 import shutil
 import subprocess
-import tarfile
 from importlib import resources
 from pathlib import Path
 from random import Random
 from typing import Iterator
 
 from espnet3.components.data.dataset_builder import DatasetBuilder
+from espnet3.utils.archive_utils import iter_archive_members, list_archive_members
 from espnet3.utils.config_utils import load_config_with_defaults
 from espnet3.utils.download_utils import download_url
 
@@ -33,14 +33,14 @@ _EMOTION_MAP = {str(k): str(v) for k, v in _CFG["emotion_map"].items()}
 def iter_source_candidates(
     recipe_root: Path, source_dir: str | Path | None = None
 ) -> Iterator[Path]:
-    """Yield the directories that may hold the EMNS source tree, in order.
+    """Yield the directories that may hold the EMNS source files, in order.
 
     Args:
         recipe_root: Resolved recipe directory.
         source_dir: Explicit location, tried first when given.
 
     Yields:
-        Path: Candidate corpus roots, most specific first.
+        Path: Candidate directories, most specific first.
     """
     if source_dir:
         yield Path(source_dir).expanduser()
@@ -51,35 +51,32 @@ def iter_source_candidates(
 
 
 def missing_source_entries(root: Path) -> list[str]:
-    """Return the corpus entries that are absent under ``root``.
+    """Return the published files that are absent under ``root``.
 
     Args:
-        root: Candidate corpus root.
+        root: Candidate source directory.
 
     Returns:
-        list[str]: Paths that a complete source tree would contain.
+        list[str]: Paths that a complete source directory would contain.
     """
-    audio_dir = root / str(_CFG["audio_subdir"])
-    metadata = root / str(_CFG["metadata_name"])
-    missing = []
-    if not (audio_dir.is_dir() and any(audio_dir.glob("*.webm"))):
-        missing.append(str(audio_dir))
-    if not metadata.is_file():
-        missing.append(str(metadata))
-    return missing
+    return [
+        str(root / name)
+        for name in (str(_CFG["archive_name"]), str(_CFG["metadata_name"]))
+        if not (root / name).is_file()
+    ]
 
 
 def resolve_source_root(
     recipe_root: Path, source_dir: str | Path | None = None
 ) -> Path:
-    """Return the first candidate holding both the audio and the metadata.
+    """Return the first candidate holding both the archive and the metadata.
 
     Args:
         recipe_root: Resolved recipe directory.
         source_dir: Explicit location, tried first when given.
 
     Returns:
-        Path: Corpus root containing ``cleaned_webm/`` and ``metadata.csv``.
+        Path: Directory containing ``cleaned_webm.tar.xz`` and ``metadata.csv``.
 
     Raises:
         FileNotFoundError: If no candidate is complete.
@@ -91,10 +88,11 @@ def resolve_source_root(
             return candidate
         checked.append(f"{candidate} (missing: {', '.join(missing)})")
     raise FileNotFoundError(
-        "EMNS source tree not found. Checked:\n  "
+        "EMNS source files not found. Checked:\n  "
         + "\n  ".join(checked)
-        + f"\nSet ${_CFG['source_env_var']} to a corpus root, or let "
-        "`prepare_source` download it."
+        + f"\nSet ${_CFG['source_env_var']} to the directory holding "
+        f"{_CFG['archive_name']} and {_CFG['metadata_name']}, or let "
+        "`prepare_source` download them."
     )
 
 
@@ -113,55 +111,58 @@ def resolve_data_root(recipe_root: Path) -> Path:
     return recipe_root / _CFG["data_path"]
 
 
-def _extract_tar_xz(archive: Path, destination: Path) -> None:
-    """Extract one xz-compressed tar archive into ``destination``.
-
-    ``espnet3.utils.download_utils.extract_targz`` opens archives with
-    ``"r:gz"`` and cannot read the ``.tar.xz`` OpenSLR publishes, so the
-    extraction is done here. The ``filter="data"`` guard is kept: without it
-    tarfile defaults to ``fully_trusted`` on Python < 3.14, and a downloaded
-    archive could write outside ``destination``.
-
-    Args:
-        archive: Archive to read.
-        destination: Directory to extract into.
-
-    Raises:
-        tarfile.TarError: If the archive is invalid or extraction fails.
-    """
-    logger.info("Extracting %s", archive.name)
-    with tarfile.open(archive, "r:xz") as tar:
-        tar.extractall(path=destination, filter="data")
+def _check_size(path: Path, expected: int) -> None:
+    # OpenSLR publishes no checksum; the byte size of the release is checked.
+    if path.stat().st_size != expected:
+        raise ValueError(
+            f"Size mismatch for {path.name}: {path.stat().st_size} bytes, "
+            f"expected {expected}"
+        )
 
 
 def _download_source(destination: Path) -> None:
-    """Fetch the metadata file and the trimmed-audio archive.
+    """Fetch the metadata file and the trimmed-audio archive, as published.
 
     Args:
-        destination: Corpus root to populate.
+        destination: Directory to store the files in.
 
     Raises:
         urllib.error.URLError: If a download fails.
-        tarfile.TarError: If the archive cannot be extracted.
+        ValueError: If a file has an unexpected size.
     """
     destination.mkdir(parents=True, exist_ok=True)
     base_url = str(_CFG["base_url"]).rstrip("/")
-    metadata_name = str(_CFG["metadata_name"])
-    archive_name = str(_CFG["archive_name"])
+    sizes = {
+        str(_CFG["metadata_name"]): int(_CFG["metadata_bytes"]),
+        str(_CFG["archive_name"]): int(_CFG["archive_bytes"]),
+    }
+    for name, size in sizes.items():
+        path = destination / name
+        if path.is_file():
+            continue
+        part = path.with_suffix(path.suffix + ".part")
+        download_url(f"{base_url}/{name}", part, logger=logger)
+        _check_size(part, size)
+        part.rename(path)
 
-    metadata_path = destination / metadata_name
-    if not metadata_path.is_file():
-        part = metadata_path.with_suffix(metadata_path.suffix + ".part")
-        download_url(f"{base_url}/{metadata_name}", part, logger=logger)
-        part.rename(metadata_path)
 
-    archive_path = destination / archive_name
-    part = archive_path.with_suffix(archive_path.suffix + ".part")
-    download_url(f"{base_url}/{archive_name}", part, logger=logger)
-    part.rename(archive_path)
-    _extract_tar_xz(archive_path, destination)
-    if _CFG.get("remove_archive", False):
-        archive_path.unlink(missing_ok=True)
+def list_recordings(archive: Path) -> dict[str, str]:
+    """Map each recording's file name to its member in the archive.
+
+    Args:
+        archive: The ``cleaned_webm`` archive.
+
+    Returns:
+        dict[str, str]: File name to member name, for the ``.webm`` members
+        directly under ``audio_subdir``.
+    """
+    audio_subdir = str(_CFG["audio_subdir"])
+    recordings = {}
+    for name in list_archive_members(archive):
+        member = Path(name)
+        if member.suffix == ".webm" and member.parent.name == audio_subdir:
+            recordings[member.name] = name
+    return recordings
 
 
 def read_metadata(metadata_path: Path) -> list[dict[str, str]]:
@@ -269,7 +270,7 @@ class EMNSBuilder(DatasetBuilder):
         source_dir: str | Path | None = None,
         **_kwargs,
     ) -> bool:
-        """Check whether a complete EMNS source tree is reachable."""
+        """Check whether the archive and the metadata are reachable."""
         try:
             resolve_source_root(Path(recipe_dir).resolve(), source_dir)
         except FileNotFoundError:
@@ -282,7 +283,10 @@ class EMNSBuilder(DatasetBuilder):
         source_dir: str | Path | None = None,
         **_kwargs,
     ) -> None:
-        """Download and unpack the corpus unless it is already available.
+        """Download the corpus files unless they are already available.
+
+        The archive is kept as published; `build()` reads the recordings from
+        it without extracting them.
 
         Args:
             recipe_dir: Recipe directory, used to resolve relative locations.
@@ -290,7 +294,8 @@ class EMNSBuilder(DatasetBuilder):
                 variable and the recipe-local download directory.
 
         Raises:
-            FileNotFoundError: If the tree is still incomplete afterwards.
+            FileNotFoundError: If a file is still missing afterwards.
+            ValueError: If a download has an unexpected size.
         """
         recipe_root = Path(recipe_dir).resolve()
         if self.is_source_prepared(recipe_dir, source_dir):
@@ -335,7 +340,9 @@ class EMNSBuilder(DatasetBuilder):
                 "ffmpeg is required to convert the WebM recordings to WAV"
             )
 
-        audio_dir = source_root / str(_CFG["audio_subdir"])
+        archive = source_root / str(_CFG["archive_name"])
+        _check_size(archive, int(_CFG["archive_bytes"]))
+        recordings = list_recordings(archive)
         wav_dir = data_root / str(_CFG["wav_subdir"])
         wav_dir.mkdir(parents=True, exist_ok=True)
         sampling_rate = str(_CFG["sampling_rate"])
@@ -343,7 +350,7 @@ class EMNSBuilder(DatasetBuilder):
         entries = read_metadata(source_root / str(_CFG["metadata_name"]))
         # Drop rows without a recording before splitting, so a missing file
         # shrinks the corpus rather than skewing the split ratios.
-        present = [e for e in entries if (audio_dir / e["file_name"]).is_file()]
+        present = [e for e in entries if e["file_name"] in recordings]
         if len(present) < len(entries):
             logger.warning(
                 "Skipped %d row(s) whose recording is missing",
@@ -352,36 +359,45 @@ class EMNSBuilder(DatasetBuilder):
         entries = present
         assignment = assign_splits(entries)
 
+        by_member = {recordings[entry["file_name"]]: entry for entry in entries}
+        pending = [
+            name
+            for name, entry in by_member.items()
+            if not (wav_dir / f"{entry['utt_id']}.wav").is_file()
+        ]
+        logger.info("Converting %d recording(s) from %s", len(pending), archive.name)
+        for name, data in iter_archive_members(archive, pending):
+            wav = wav_dir / f"{by_member[name]['utt_id']}.wav"
+            # `-f wav` sets the format, so the `.part` extension is fine.
+            part = wav.with_suffix(wav.suffix + ".part")
+            subprocess.run(
+                [
+                    ffmpeg,
+                    "-i",
+                    "pipe:0",
+                    "-ac",
+                    "1",
+                    "-ar",
+                    sampling_rate,
+                    "-f",
+                    "wav",
+                    "-vn",
+                    "-y",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    str(part),
+                ],
+                input=data,
+                check=True,
+            )
+            part.replace(wav)
+
         rows: dict[str, list[tuple[str, str, str]]] = {
             split: [] for split in _CFG["manifest_paths"]
         }
         for entry in entries:
-            source = audio_dir / entry["file_name"]
             wav = wav_dir / f"{entry['utt_id']}.wav"
-            if not wav.is_file():
-                # `-f wav` sets the format, so the `.part` extension is fine.
-                part = wav.with_suffix(wav.suffix + ".part")
-                subprocess.run(
-                    [
-                        ffmpeg,
-                        "-i",
-                        str(source),
-                        "-ac",
-                        "1",
-                        "-ar",
-                        sampling_rate,
-                        "-f",
-                        "wav",
-                        "-vn",
-                        "-y",
-                        "-hide_banner",
-                        "-loglevel",
-                        "error",
-                        str(part),
-                    ],
-                    check=True,
-                )
-                part.replace(wav)
             rows[assignment[entry["utt_id"]]].append(
                 (entry["utt_id"], str(wav.resolve()), entry["label"])
             )

@@ -20,7 +20,7 @@ how the emotion was expressed in the voice. See "Issues in the release" under "T
 Two environment variables control where the data lives. Both are optional and
 default to `download/` and `data/` under the recipe.
 
-- `SARAIKI_SER` — the directory holding the extracted `Angry/`, `Fear/`, `Happy/`, `Neutral/`, `Sad/` and `Shock/` folders
+- `SARAIKI_SER` — the directory holding `speech-emotion-recognition-saraiki-audio-dataset.zip` (kept as downloaded, not extracted), or where to download it to
 - `SARAIKI_SER_OUTPUT` — where the converted audio and manifests are written
 
 ## The data
@@ -69,9 +69,11 @@ How these were counted: the emotion folder each file is in. Hours per label are 
 `prepare_source` downloads the zip from the Kaggle page above (8.4 MB) with the
 Kaggle CLI (`kaggle`, which needs an API token from
 https://www.kaggle.com/settings/api in `~/.kaggle/access_token` or
-`$KAGGLE_API_TOKEN`), unzips it into `$SARAIKI_SER` and deletes the zip, as
-`egs3/jlcorpus/cls` does. A zip downloaded by hand and unzipped into
-`$SARAIKI_SER` also works. Measured on
+`$KAGGLE_API_TOKEN`) into `$SARAIKI_SER` as
+`speech-emotion-recognition-saraiki-audio-dataset.zip` and keeps it as it is,
+as `egs3/jlcorpus/cls` does; `create_dataset` reads the recordings straight
+from the zip. A zip downloaded by hand from the Kaggle page also works: put it
+in `$SARAIKI_SER` under that name. Measured on
 one run, the download took a few seconds (not timed) and `create_dataset`,
 `remove_long_short` and `prepare_labels` together took about 78 seconds.
 

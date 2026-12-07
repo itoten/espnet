@@ -1,17 +1,21 @@
 builder:
   # Source layout ---------------------------------------------------------
-  # Flat directory of `<emotion><gender><speaker><frame><item>_SCR.wav`.
+  # The published zip is kept as it is and read without extracting it. Its
+  # recordings are `<emotion><gender><speaker><frame><item>_SCR.wav`, found
+  # anywhere in the zip. Point `MESS` at the directory holding `archive_name`,
+  # or let the recipe download it into `<recipe_dir>/download`.
   source_env_var: MESS
   dataset_path: download
 
   # Download --------------------------------------------------------------
   # Zenodo record 3813437, CC BY 4.0. The archive holds the 1800 WAV files.
+  # The md5 is the one the record lists.
   base_url: https://zenodo.org/api/records/3813437/files
   archive_name: MESS compressed.zip
-  # 6 speakers x 4 emotions x 75 sentences; fewer files means an interrupted
-  # extraction.
+  archive_md5: 48bf6823b9ed2eaa680fd0a58af181f0
+  # 6 speakers x 4 emotions x 75 sentences; fewer files means a damaged
+  # download.
   expected_files: 1800
-  remove_archive: true
 
   # Labels ----------------------------------------------------------------
   # The file name's one-letter emotion code to manifest label.

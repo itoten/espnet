@@ -7,13 +7,13 @@ import os
 import re
 import shutil
 import subprocess
-import zipfile
 from importlib import resources
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from random import Random
 from typing import Iterator
 
 from espnet3.components.data.dataset_builder import DatasetBuilder
+from espnet3.utils.archive_utils import iter_archive_members, list_archive_members
 from espnet3.utils.config_utils import load_config_with_defaults
 from espnet3.utils.download_utils import download_url
 
@@ -40,14 +40,14 @@ _EMOTION_MAP = {str(k): str(v) for k, v in _CFG["emotion_map"].items()}
 def iter_source_candidates(
     recipe_root: Path, source_dir: str | Path | None = None
 ) -> Iterator[Path]:
-    """Yield the directories that may hold the JVNV source tree, in order.
+    """Yield the directories that may hold the JVNV archive, in order.
 
     Args:
         recipe_root: Resolved recipe directory.
         source_dir: Explicit location, tried first when given.
 
     Yields:
-        Path: Candidate corpus roots, most specific first.
+        Path: Candidate directories for ``archive_name``.
     """
     if source_dir:
         yield Path(source_dir).expanduser()
@@ -57,40 +57,34 @@ def iter_source_candidates(
     yield recipe_root / _CFG["dataset_path"]
 
 
-def resolve_source_root(
+def resolve_source_archive(
     recipe_root: Path, source_dir: str | Path | None = None
 ) -> Path:
-    """Return the first candidate holding all JVNV recordings.
-
-    Recordings are searched recursively below each candidate.
+    """Return the first candidate directory's copy of the corpus archive.
 
     Args:
         recipe_root: Resolved recipe directory.
         source_dir: Explicit location, tried first when given.
 
     Returns:
-        Path: Corpus root with at least ``expected_files`` recordings below it.
+        Path: The archive as published (``archive_name``).
 
     Raises:
-        FileNotFoundError: If no candidate holds ``expected_files`` recordings.
+        FileNotFoundError: If no candidate holds the archive.
     """
+    archive_name = str(_CFG["archive_name"])
     checked = []
     for candidate in iter_source_candidates(recipe_root, source_dir):
-        if (
-            candidate.is_dir()
-            and sum(
-                1 for wav in candidate.rglob("*.wav") if FILENAME_RE.match(wav.name)
-            )
-            >= _CFG["expected_files"]
-        ):
-            return candidate
-        checked.append(str(candidate))
+        archive = candidate / archive_name
+        if archive.is_file():
+            return archive
+        checked.append(str(archive))
     raise FileNotFoundError(
-        "Complete JVNV audio not found. Checked:\n  "
+        "JVNV archive not found. Checked:\n  "
         + "\n  ".join(checked)
-        + f"\nSet ${_CFG['source_env_var']} to a directory holding the "
-        "extracted JVNV archive, or let `prepare_source` download it "
-        "from the authors' site."
+        + f"\nSet ${_CFG['source_env_var']} to the directory holding "
+        f"{archive_name}, or let `prepare_source` download it from the "
+        "authors' site."
     )
 
 
@@ -109,79 +103,60 @@ def resolve_data_root(recipe_root: Path) -> Path:
     return recipe_root / _CFG["data_path"]
 
 
-def _extract_zip(archive: Path, destination: Path) -> None:
-    """Extract the WAV files of a zip archive into ``destination``.
-
-    ``espnet3.utils.download_utils`` only extracts gzipped tar archives, so
-    this is done here. Only ``.wav`` members are written, and each is checked
-    against the destination first: ``ZipFile.extract`` does not reject
-    absolute paths or ``..`` components on its own.
-
-    Args:
-        archive: Archive to read.
-        destination: Directory to extract into.
-
-    Raises:
-        ValueError: If a member would be written outside ``destination``.
-        zipfile.BadZipFile: If the archive is invalid.
-    """
-    logger.info("Extracting %s", archive.name)
-    destination = destination.resolve()
-    with zipfile.ZipFile(archive) as zf:
-        members = [
-            info
-            for info in zf.infolist()
-            if info.filename.endswith(".wav")
-            and "__MACOSX" not in info.filename.split("/")
-            and not Path(info.filename).name.startswith("._")
-        ]
-        for info in members:
-            if not (destination / info.filename).resolve().is_relative_to(destination):
-                raise ValueError(f"{archive.name} escapes its destination: {info}")
-        for info in members:
-            zf.extract(info, path=destination)
-
-
 def _download_source(destination: Path) -> None:
-    """Fetch and unpack the archive.
+    """Fetch the archive, keeping it as published.
 
     Args:
-        destination: Directory to unpack into.
+        destination: Directory to store the archive in.
 
     Raises:
         urllib.error.URLError: If the download fails.
-        zipfile.BadZipFile: If the archive cannot be extracted.
     """
     destination.mkdir(parents=True, exist_ok=True)
     archive_path = destination / str(_CFG["archive_name"])
     part = archive_path.with_suffix(archive_path.suffix + ".part")
     download_url(str(_CFG["archive_url"]), part, logger=logger)
     part.rename(archive_path)
-    _extract_zip(archive_path, destination)
-    if _CFG.get("remove_archive", False):
-        archive_path.unlink(missing_ok=True)
 
 
-def read_entries(source_root: Path) -> list[dict[str, str]]:
+def read_entries(archive: Path) -> list[dict[str, str]]:
     """Collect the recordings, taking the label from the file name.
 
     Each file also sits in ``<speaker>/<emotion>/<session>/``; the folders must
     agree with the file name.
 
     Args:
-        source_root: Corpus root with the speaker folders somewhere below it.
+        archive: Corpus archive with the speaker folders somewhere inside.
 
     Returns:
-        list[dict[str, str]]: Keys ``utt_id``, ``source``, ``speaker`` and
-        ``label``.
+        list[dict[str, str]]: Keys ``utt_id``, ``source`` (member name),
+        ``speaker`` and ``label``.
 
     Raises:
         ValueError: If a file name is unexpected, an emotion is unknown, or
             the folders disagree with the file name.
-        FileNotFoundError: If no recording is found.
+        FileNotFoundError: If the archive holds fewer than ``expected_files``
+            recordings.
     """
+    # The wav files, leaving out macOS metadata (`__MACOSX/`, `._*`).
+    members = sorted(
+        (
+            PurePosixPath(name)
+            for name in list_archive_members(archive)
+            if name.endswith(".wav")
+            and "__MACOSX" not in name.split("/")
+            and not PurePosixPath(name).name.startswith("._")
+        ),
+        key=lambda path: path.parts,
+    )
+    n_found = sum(1 for wav in members if FILENAME_RE.match(wav.name))
+    if n_found < int(_CFG["expected_files"]):
+        raise FileNotFoundError(
+            f"{archive} holds {n_found} recording(s); expected "
+            f"{_CFG['expected_files']}. Download it again."
+        )
     entries = []
-    for wav in sorted(source_root.rglob("*.wav")):
+    for wav in members:
         fields = FILENAME_RE.match(wav.name)
         if fields is None:
             raise ValueError(f"Unexpected file name: {wav}")
@@ -206,7 +181,7 @@ def read_entries(source_root: Path) -> list[dict[str, str]]:
             }
         )
     if not entries:
-        raise FileNotFoundError(f"No JVNV audio under {source_root}")
+        raise FileNotFoundError(f"No JVNV audio in {archive}")
     logger.info(
         "Read %d utterance(s) from %d speaker(s)",
         len(entries),
@@ -274,9 +249,9 @@ class JVNVBuilder(DatasetBuilder):
         source_dir: str | Path | None = None,
         **_kwargs,
     ) -> bool:
-        """Check whether a JVNV source tree is reachable."""
+        """Check whether the JVNV archive is reachable."""
         try:
-            resolve_source_root(Path(recipe_dir).resolve(), source_dir)
+            resolve_source_archive(Path(recipe_dir).resolve(), source_dir)
         except FileNotFoundError:
             return False
         return True
@@ -287,7 +262,10 @@ class JVNVBuilder(DatasetBuilder):
         source_dir: str | Path | None = None,
         **_kwargs,
     ) -> None:
-        """Download and unpack the corpus unless it is already available.
+        """Download the corpus archive unless it is already available.
+
+        The archive is kept as published; `build()` reads the recordings from
+        it without extracting them.
 
         Args:
             recipe_dir: Recipe directory, used to resolve relative locations.
@@ -295,7 +273,7 @@ class JVNVBuilder(DatasetBuilder):
                 variable and the recipe-local download directory.
 
         Raises:
-            FileNotFoundError: If the tree is still incomplete afterwards.
+            FileNotFoundError: If the archive is still missing afterwards.
         """
         recipe_root = Path(recipe_dir).resolve()
         if self.is_source_prepared(recipe_dir, source_dir):
@@ -304,7 +282,7 @@ class JVNVBuilder(DatasetBuilder):
 
         destination = next(iter_source_candidates(recipe_root, source_dir))
         _download_source(destination)
-        resolve_source_root(recipe_root, source_dir)
+        resolve_source_archive(recipe_root, source_dir)
 
     def is_built(self, recipe_dir: str | Path, **_kwargs) -> bool:
         """Check whether every split manifest already exists."""
@@ -331,7 +309,7 @@ class JVNVBuilder(DatasetBuilder):
             subprocess.CalledProcessError: If a resample fails.
         """
         recipe_root = Path(recipe_dir).resolve()
-        source_root = resolve_source_root(recipe_root, source_dir)
+        archive = resolve_source_archive(recipe_root, source_dir)
         data_root = resolve_data_root(recipe_root)
 
         ffmpeg = shutil.which("ffmpeg")
@@ -344,36 +322,46 @@ class JVNVBuilder(DatasetBuilder):
         wav_dir.mkdir(parents=True, exist_ok=True)
         sampling_rate = str(_CFG["sampling_rate"])
 
-        entries = read_entries(source_root)
+        entries = read_entries(archive)
         assignment = assign_splits(entries)
+
+        by_member = {entry["source"]: entry for entry in entries}
+        pending = [
+            name
+            for name, entry in by_member.items()
+            if not (wav_dir / f"{entry['utt_id']}.wav").is_file()
+        ]
+        logger.info("Converting %d recording(s) from %s", len(pending), archive.name)
+        for name, data in iter_archive_members(archive, pending):
+            wav = wav_dir / f"{by_member[name]['utt_id']}.wav"
+            part = wav.with_suffix(wav.suffix + ".part")
+            subprocess.run(
+                [
+                    ffmpeg,
+                    "-i",
+                    "pipe:0",
+                    "-ac",
+                    "1",
+                    "-ar",
+                    sampling_rate,
+                    "-f",
+                    "wav",
+                    "-y",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    str(part),
+                ],
+                input=data,
+                check=True,
+            )
+            part.replace(wav)
 
         rows: dict[str, list[tuple[str, str, str]]] = {
             split: [] for split in _CFG["manifest_paths"]
         }
         for entry in entries:
             wav = wav_dir / f"{entry['utt_id']}.wav"
-            if not wav.is_file():
-                part = wav.with_suffix(wav.suffix + ".part")
-                subprocess.run(
-                    [
-                        ffmpeg,
-                        "-i",
-                        entry["source"],
-                        "-ac",
-                        "1",
-                        "-ar",
-                        sampling_rate,
-                        "-f",
-                        "wav",
-                        "-y",
-                        "-hide_banner",
-                        "-loglevel",
-                        "error",
-                        str(part),
-                    ],
-                    check=True,
-                )
-                part.replace(wav)
             rows[assignment[entry["utt_id"]]].append(
                 (entry["utt_id"], str(wav.resolve()), entry["label"])
             )

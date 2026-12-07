@@ -8,21 +8,21 @@ import re
 import shutil
 import subprocess
 from importlib import resources
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from random import Random
 from typing import Iterator
 
 from espnet3.components.data.dataset_builder import DatasetBuilder
+from espnet3.utils.archive_utils import iter_archive_members, list_archive_members
 from espnet3.utils.config_utils import load_config_with_defaults
-from espnet3.utils.download_utils import download_url, extract_targz
+from espnet3.utils.download_utils import download_url
 
 logger = logging.getLogger(__name__)
 
 # `bea_Amused.tar.gz` -> speaker bea, emotion Amused. The corpus is
-# distributed as one archive per (speaker, emotion) pair, and each is
-# extracted into a same-named directory (see `_download_source`).
+# distributed as one archive per (speaker, emotion) pair, and the file names
+# inside carry neither, so the archive name is the only source of either.
 ARCHIVE_RE = re.compile(r"^(?P<speaker>[a-zA-Z]+)_(?P<emotion>[a-zA-Z]+)\.tar\.gz$")
-DIR_RE = re.compile(r"^(?P<speaker>[a-zA-Z]+)_(?P<emotion>[a-zA-Z]+)$")
 
 
 def _load_builder_config() -> dict:
@@ -38,14 +38,14 @@ _EMOTION_MAP = {str(k): str(v) for k, v in _CFG["emotion_map"].items()}
 def iter_source_candidates(
     recipe_root: Path, source_dir: str | Path | None = None
 ) -> Iterator[Path]:
-    """Yield the directories that may hold the EmoV-DB source tree, in order.
+    """Yield the directories that may hold the EmoV-DB archives, in order.
 
     Args:
         recipe_root: Resolved recipe directory.
         source_dir: Explicit location, tried first when given.
 
     Yields:
-        Path: Candidate corpus roots, most specific first.
+        Path: Candidate directories for ``archive_names``.
     """
     if source_dir:
         yield Path(source_dir).expanduser()
@@ -55,58 +55,62 @@ def iter_source_candidates(
     yield recipe_root / _CFG["dataset_path"]
 
 
-def iter_speaker_emotion_dirs(root: Path) -> Iterator[tuple[str, str, Path]]:
-    """Yield every ``<speaker>_<emotion>`` directory under ``root`` holding WAVs.
+def iter_speaker_emotion_archives(root: Path) -> Iterator[tuple[str, str, Path]]:
+    """Yield every ``<speaker>_<emotion>.tar.gz`` archive of the config.
 
     Args:
-        root: Candidate corpus root.
+        root: Directory holding the archives.
 
     Yields:
-        tuple[str, str, Path]: Speaker, manifest label, and directory, for
-        every subdirectory named ``<speaker>_<emotion>`` whose emotion is in
+        tuple[str, str, Path]: Speaker, manifest label, and archive, in archive
+        name order, for every archive of ``archive_names`` whose emotion is in
         ``emotion_map``.
+
+    Raises:
+        ValueError: If a configured archive name is not
+            ``<speaker>_<emotion>.tar.gz``.
     """
-    if not root.is_dir():
-        return
-    for entry in sorted(root.iterdir()):
-        if not entry.is_dir():
-            continue
-        match = DIR_RE.match(entry.name)
+    for archive_name in sorted(str(name) for name in _CFG["archive_names"]):
+        match = ARCHIVE_RE.match(archive_name)
         if match is None:
-            continue
+            raise ValueError(f"Unexpected archive name in config.yaml: {archive_name}")
         emotion = match["emotion"].lower()
         if emotion not in _EMOTION_MAP:
             continue
-        if any(entry.glob("*.wav")):
-            yield match["speaker"].lower(), _EMOTION_MAP[emotion], entry
+        yield match["speaker"].lower(), _EMOTION_MAP[emotion], root / archive_name
 
 
 def resolve_source_root(
     recipe_root: Path, source_dir: str | Path | None = None
 ) -> Path:
-    """Return the first candidate holding at least one speaker/emotion directory.
+    """Return the first candidate holding every archive of ``archive_names``.
 
     Args:
         recipe_root: Resolved recipe directory.
         source_dir: Explicit location, tried first when given.
 
     Returns:
-        Path: Corpus root holding one or more ``<speaker>_<emotion>/`` dirs.
+        Path: Directory holding the archives as published.
 
     Raises:
-        FileNotFoundError: If no candidate holds any.
+        FileNotFoundError: If no candidate holds them all.
     """
     checked = []
     for candidate in iter_source_candidates(recipe_root, source_dir):
-        if any(True for _ in iter_speaker_emotion_dirs(candidate)):
+        missing = [
+            str(name)
+            for name in _CFG["archive_names"]
+            if not (candidate / str(name)).is_file()
+        ]
+        if not missing:
             return candidate
-        checked.append(str(candidate))
+        checked.append(f"{candidate} (missing: {', '.join(missing[:3])})")
     raise FileNotFoundError(
-        "EmoV-DB audio not found. Checked:\n  "
+        "EmoV-DB archives not found. Checked:\n  "
         + "\n  ".join(checked)
-        + f"\nSet ${_CFG['source_env_var']} to a corpus root holding "
-        "`<speaker>_<Emotion>/*.wav` directories, or let `prepare_source` "
-        "download it from OpenSLR."
+        + f"\nSet ${_CFG['source_env_var']} to the directory holding the "
+        "`<speaker>_<Emotion>.tar.gz` archives, or let `prepare_source` "
+        "download them from OpenSLR."
     )
 
 
@@ -126,67 +130,71 @@ def resolve_data_root(recipe_root: Path) -> Path:
 
 
 def _download_source(destination: Path) -> None:
-    """Fetch and unpack every EmoV-DB archive.
+    """Fetch every missing EmoV-DB archive, keeping it as published.
 
     Args:
-        destination: Directory each archive is unpacked under (one
-            ``<speaker>_<emotion>/`` subdirectory per archive).
+        destination: Directory to store the archives in.
 
     Raises:
         urllib.error.URLError: If a download fails.
-        tarfile.TarError: If an archive cannot be extracted.
     """
     destination.mkdir(parents=True, exist_ok=True)
     base_url = str(_CFG["base_url"]).rstrip("/")
 
     for archive_name in _CFG["archive_names"]:
-        match = ARCHIVE_RE.match(str(archive_name))
-        if match is None:
-            raise ValueError(f"Unexpected archive name in config.yaml: {archive_name}")
-        # Member names such as `amused_1-15_0001.wav` repeat across speakers,
-        # so each archive gets its own directory.
-        subdir = destination / f"{match['speaker']}_{match['emotion']}"
-        if any(subdir.glob("*.wav")):
-            continue
-
         archive_path = destination / str(archive_name)
+        if archive_path.is_file():
+            continue
         part = archive_path.with_suffix(archive_path.suffix + ".part")
         download_url(f"{base_url}/{archive_name}", part, logger=logger)
         part.rename(archive_path)
-        extract_targz(archive_path, subdir, logger=logger)
-        if _CFG.get("remove_archive", False):
-            archive_path.unlink(missing_ok=True)
+
+
+def _wav_members(archive: Path) -> list[str]:
+    """Return the wav files at the top level of one archive, sorted by name.
+
+    These are the files the archive put directly into its own directory when
+    it was extracted; ``./`` prefixes are ignored.
+    """
+    members = [
+        name
+        for name in list_archive_members(archive)
+        if len(PurePosixPath(name).parts) == 1 and name.endswith(".wav")
+    ]
+    return sorted(members, key=lambda name: PurePosixPath(name).name)
 
 
 def read_entries(source_root: Path) -> list[dict[str, str]]:
-    """Collect the recordings, taking speaker and label from the directory name.
+    """Collect the recordings, taking speaker and label from the archive name.
 
-    File names carry no speaker or emotion (see :func:`_download_source`), so
-    the directory is the only source of either.
+    File names carry no speaker or emotion (see :data:`ARCHIVE_RE`), so the
+    archive is the only source of either.
 
     Args:
-        source_root: Corpus root holding the ``<speaker>_<emotion>/`` dirs.
+        source_root: Directory holding the ``<speaker>_<emotion>.tar.gz``
+            archives.
 
     Returns:
-        list[dict[str, str]]: Keys ``utt_id``, ``source``, ``speaker`` and
-        ``label``.
+        list[dict[str, str]]: Keys ``utt_id``, ``archive``, ``source`` (member
+        name), ``speaker`` and ``label``.
 
     Raises:
         FileNotFoundError: If no recording is found.
     """
     entries = []
-    for speaker, label, directory in iter_speaker_emotion_dirs(source_root):
-        for wav in sorted(directory.glob("*.wav")):
+    for speaker, label, archive in iter_speaker_emotion_archives(source_root):
+        for name in _wav_members(archive):
             entries.append(
                 {
-                    "utt_id": f"emovdb-{speaker}-{label}-{wav.stem}",
-                    "source": str(wav),
+                    "utt_id": f"emovdb-{speaker}-{label}-{PurePosixPath(name).stem}",
+                    "archive": str(archive),
+                    "source": name,
                     "speaker": speaker,
                     "label": label,
                 }
             )
     if not entries:
-        raise FileNotFoundError(f"No EmoV-DB audio under {source_root}")
+        raise FileNotFoundError(f"No EmoV-DB audio in the archives in {source_root}")
     logger.info(
         "Read %d utterance(s) from %d speaker(s)",
         len(entries),
@@ -254,7 +262,7 @@ class EmoVDBBuilder(DatasetBuilder):
         source_dir: str | Path | None = None,
         **_kwargs,
     ) -> bool:
-        """Check whether an EmoV-DB source tree is reachable."""
+        """Check whether every EmoV-DB archive is reachable."""
         try:
             resolve_source_root(Path(recipe_dir).resolve(), source_dir)
         except FileNotFoundError:
@@ -267,7 +275,10 @@ class EmoVDBBuilder(DatasetBuilder):
         source_dir: str | Path | None = None,
         **_kwargs,
     ) -> None:
-        """Download and unpack every archive unless the corpus is already there.
+        """Download every archive unless the corpus is already there.
+
+        The archives are kept as published; `build()` reads the recordings
+        from them without extracting them.
 
         Args:
             recipe_dir: Recipe directory, used to resolve relative locations.
@@ -275,7 +286,7 @@ class EmoVDBBuilder(DatasetBuilder):
                 variable and the recipe-local download directory.
 
         Raises:
-            FileNotFoundError: If the tree is still incomplete afterwards.
+            FileNotFoundError: If an archive is still missing afterwards.
         """
         recipe_root = Path(recipe_dir).resolve()
         if self.is_source_prepared(recipe_dir, source_dir):
@@ -327,18 +338,28 @@ class EmoVDBBuilder(DatasetBuilder):
         entries = read_entries(source_root)
         assignment = assign_splits(entries)
 
-        rows: dict[str, list[tuple[str, str, str]]] = {
-            split: [] for split in _CFG["manifest_paths"]
-        }
+        by_archive: dict[str, dict[str, dict[str, str]]] = {}
         for entry in entries:
-            wav = wav_dir / f"{entry['utt_id']}.wav"
-            if not wav.is_file():
+            by_archive.setdefault(entry["archive"], {})[entry["source"]] = entry
+        for archive, by_member in by_archive.items():
+            pending = [
+                name
+                for name, entry in by_member.items()
+                if not (wav_dir / f"{entry['utt_id']}.wav").is_file()
+            ]
+            if not pending:
+                continue
+            logger.info(
+                "Converting %d recording(s) from %s", len(pending), Path(archive).name
+            )
+            for name, data in iter_archive_members(Path(archive), pending):
+                wav = wav_dir / f"{by_member[name]['utt_id']}.wav"
                 part = wav.with_suffix(wav.suffix + ".part")
                 subprocess.run(
                     [
                         ffmpeg,
                         "-i",
-                        entry["source"],
+                        "pipe:0",
                         "-ac",
                         "1",
                         "-ar",
@@ -351,9 +372,16 @@ class EmoVDBBuilder(DatasetBuilder):
                         "error",
                         str(part),
                     ],
+                    input=data,
                     check=True,
                 )
                 part.replace(wav)
+
+        rows: dict[str, list[tuple[str, str, str]]] = {
+            split: [] for split in _CFG["manifest_paths"]
+        }
+        for entry in entries:
+            wav = wav_dir / f"{entry['utt_id']}.wav"
             rows[assignment[entry["utt_id"]]].append(
                 (entry["utt_id"], str(wav.resolve()), entry["label"])
             )

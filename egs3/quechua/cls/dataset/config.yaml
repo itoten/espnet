@@ -2,8 +2,10 @@ builder:
   # Source layout ---------------------------------------------------------
   # One flat directory of WAV named after a serial number, so nothing can be
   # read off a file name: `Data.xlsx` is the only link between a recording and
-  # its emotion and speaker. Point `QUECHUA` at a directory holding `Audios/`
-  # and `Data/`, or let the recipe download into `<recipe_dir>/download`.
+  # its emotion and speaker. The published zip is kept as it is and both are
+  # read from it without extracting; the paths below are its member names.
+  # Point `QUECHUA` at the directory holding `archive_name`, or let the recipe
+  # download it into `<recipe_dir>/download`.
   source_env_var: QUECHUA
   dataset_path: download
   audio_subdir: Audios
@@ -14,11 +16,10 @@ builder:
   # Download --------------------------------------------------------------
   # figshare 20292516 (DOI 10.6084/m9.figshare.20292516.v4), CC BY 4.0.
   # figshare publishes the checksum, so the archive is verified before it is
-  # unpacked.
+  # read.
   download_url: https://ndownloader.figshare.com/files/37361143
   archive_name: Quechua_Collao_Corpus.zip
   archive_md5: d15b88841c6e27e99ee8b58b23ea6834
-  remove_archive: true
 
   # Labels ----------------------------------------------------------------
   # Nine emotions, written as the table writes them. Two are spelled two ways

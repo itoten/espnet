@@ -22,7 +22,7 @@ and are skipped, so 456 recordings are used.
 Three environment variables control where the data lives. The last two are optional
 and default to `download/` and `data/` under the recipe.
 
-- `TELUGU_EMOTION_KAGGLE` — the directory holding the extracted `telugu/` folder
+- `TELUGU_EMOTION_KAGGLE` — the directory holding the Kaggle zip (`telugu-emotion-speech.zip`, kept as downloaded and not extracted), or where to download it to
 - `TELUGU_EMOTION_KAGGLE_OUTPUT` — where the converted audio and manifests are written
 
 ## The data
@@ -73,9 +73,11 @@ How these were counted: the name of the folder each file is in. The folder names
 [Kaggle](https://www.kaggle.com/datasets/jettysowmith/telugu-emotion-speech) with
 the Kaggle CLI (`kaggle`, which needs an API token from
 https://www.kaggle.com/settings/api in `~/.kaggle/access_token` or
-`$KAGGLE_API_TOKEN`), unzips it into `$TELUGU_EMOTION_KAGGLE` and deletes the zip,
-as `egs3/jlcorpus/cls` does. A zip downloaded by hand also works: unzip it and set
-`$TELUGU_EMOTION_KAGGLE` to the directory that holds `telugu/`. Measured on one run: about 10 seconds to download
+`$KAGGLE_API_TOKEN`) into `$TELUGU_EMOTION_KAGGLE` and keeps it as downloaded,
+as `egs3/jlcorpus/cls` does; `create_dataset` reads the recordings straight from
+the zip, without extracting. A zip downloaded by hand from the web page also
+works once named `telugu-emotion-speech.zip` and placed in
+`$TELUGU_EMOTION_KAGGLE`. Measured on one run: about 10 seconds to download
 the 0.2 GB zip with the Kaggle REST API; `create_dataset`, `remove_long_short` and
 `prepare_labels` together took about 54 seconds (four recipes were prepared at the
 same time).

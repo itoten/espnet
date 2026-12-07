@@ -1,18 +1,22 @@
 builder:
   # Source layout ---------------------------------------------------------
-  # `hi_kia/wav/<speaker>_S<scene>_<trial>_<emotion>.wav`, e.g. `F5_S07_1_h.wav`.
+  # The published archive is kept as it is and read without extracting it. Its
+  # recordings are `hi_kia/wav/<speaker>_S<scene>_<trial>_<emotion>.wav`, e.g.
+  # `F5_S07_1_h.wav`. Point `HIKIA` at the directory holding `archive_name`, or
+  # let the recipe download it into `<recipe_dir>/download`.
   source_env_var: HIKIA
   dataset_path: download
 
   # Download --------------------------------------------------------------
-  # Zenodo record 7091465, CC BY 4.0. Only `wav/` is extracted from the
-  # archive; the rest is precomputed features and pretrained weights.
+  # Zenodo record 7091465, CC BY 4.0, 750 MB; the MD5 is the one Zenodo lists
+  # for the file. Only `wav/` is read from the archive; the rest is
+  # precomputed features and pretrained weights.
   base_url: https://zenodo.org/api/records/7091465/files
   archive_name: hi_kia_1.0.tar.gz
+  archive_md5: dec963a8200052ada3a436ad7c8ecdad
   archive_wav_dir: hi_kia/wav
-  # Fewer files means an interrupted extraction.
+  # Fewer files means a damaged download.
   expected_files: 488
-  remove_archive: true
 
   # Labels ----------------------------------------------------------------
   # The last letter of the file name to manifest label.

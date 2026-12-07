@@ -59,43 +59,30 @@ def _complete_archive(candidate: Path) -> Path | None:
     return None
 
 
-def _has_extracted_tree(candidate: Path) -> bool:
-    return (candidate / _CFG["json_dir"]).is_dir() and (
-        candidate / _CFG["wav_dir"]
-    ).is_dir()
-
-
 def resolve_source(recipe_root: Path, source_dir: str | Path | None = None) -> Path:
-    """Return the EmotionTalk audio to read: the archive or an extracted tree.
-
-    In each candidate directory a complete ``Audio.tar`` is preferred, read in
-    place without extracting it; otherwise an already extracted ``Audio``
-    folder (``Audio/json`` and ``Audio/wav``) is used.
+    """Return the complete ``Audio.tar`` to read in place.
 
     Args:
         recipe_root: Resolved recipe directory.
         source_dir: Explicit location, tried first when given.
 
     Returns:
-        Path: The ``Audio.tar`` file, or the directory holding ``Audio``.
+        Path: The ``Audio.tar`` file.
 
     Raises:
-        FileNotFoundError: If no candidate holds either.
+        FileNotFoundError: If no candidate holds it with its full size.
     """
     checked = []
     for candidate in iter_source_candidates(recipe_root, source_dir):
         archive = _complete_archive(candidate)
         if archive is not None:
             return archive
-        if _has_extracted_tree(candidate):
-            return candidate
         checked.append(str(candidate))
     raise FileNotFoundError(
         "EmotionTalk audio not found. Checked:\n  "
         + "\n  ".join(checked)
         + f"\nSet ${_CFG['source_env_var']} to a directory holding "
-        f"`{_CFG['archive_name']}` (or the extracted `Audio` folder), or let "
-        "`prepare_source` download it."
+        f"`{_CFG['archive_name']}`, or let `prepare_source` download it."
     )
 
 
@@ -112,7 +99,8 @@ def _hf_token() -> str | None:
 def _download_archive(destination: Path) -> Path:
     """Fetch ``Audio.tar`` from the gated Hugging Face dataset.
 
-    A partial download is resumed.
+    A partial download (``Audio.tar.part``) is resumed; the file is renamed
+    to ``Audio.tar`` once it has its listed size.
 
     Raises:
         PermissionError: If the account has not agreed to the dataset's terms.
@@ -121,12 +109,13 @@ def _download_archive(destination: Path) -> Path:
     name = str(_CFG["archive_name"])
     size = int(_CFG["archive_size"])
     target = destination / name
+    part = target.with_suffix(target.suffix + ".part")
     destination.mkdir(parents=True, exist_ok=True)
     url = f"https://huggingface.co/datasets/{_CFG['hf_repo']}/resolve/main/{name}"
     for _ in range(5):
-        have = target.stat().st_size if target.is_file() else 0
+        have = part.stat().st_size if part.is_file() else 0
         if have == size:
-            return target
+            break
         headers = {"Range": f"bytes={have}-"} if have else {}
         token = _hf_token()
         if token:
@@ -135,7 +124,7 @@ def _download_archive(destination: Path) -> Path:
             with urllib.request.urlopen(
                 urllib.request.Request(url, headers=headers), timeout=120
             ) as response:
-                with target.open("ab" if have else "wb") as fh:
+                with part.open("ab" if have else "wb") as fh:
                     shutil.copyfileobj(response, fh, 1 << 20)
         except urllib.error.HTTPError as err:
             if err.code in (401, 403):
@@ -149,8 +138,9 @@ def _download_archive(destination: Path) -> Path:
             raise
         except OSError as err:
             logger.warning("Retrying %s: %s", name, err)
-    if target.stat().st_size != size:
+    if not part.is_file() or part.stat().st_size != size:
         raise ValueError(f"Incomplete download: {name}")
+    part.rename(target)
     return target
 
 
@@ -169,7 +159,9 @@ def resolve_data_root(recipe_root: Path) -> Path:
     return recipe_root / _CFG["data_path"]
 
 
-def _scan_archive(archive: Path) -> tuple[list[tuple[str, dict]], dict[str, tuple[int, int]]]:
+def _scan_archive(
+    archive: Path,
+) -> tuple[list[tuple[str, dict]], dict[str, tuple[int, int]]]:
     """Read the label files and locate the audio files inside ``Audio.tar``.
 
     The archive is not compressed, so each member's bytes sit at a fixed
@@ -189,33 +181,25 @@ def _scan_archive(archive: Path) -> tuple[list[tuple[str, dict]], dict[str, tupl
                 continue
             if member.name.startswith(json_prefix) and member.name.endswith(".json"):
                 with tar.extractfile(member) as fh:
-                    labels.append((member.name[len(json_prefix):], json.load(fh)))
+                    labels.append((member.name[len(json_prefix) :], json.load(fh)))
             elif member.name.startswith(wav_prefix):
-                audio[member.name[len(wav_prefix):]] = (member.offset_data, member.size)
+                audio[member.name[len(wav_prefix) :]] = (
+                    member.offset_data,
+                    member.size,
+                )
     return labels, audio
-
-
-def _scan_tree(source_root: Path) -> list[tuple[str, dict]]:
-    """Read the label files of an extracted ``Audio`` folder."""
-    json_root = source_root / _CFG["json_dir"]
-    labels = []
-    for path in json_root.glob("*/*/*/*.json"):
-        with path.open(encoding="utf-8") as fh:
-            labels.append((path.relative_to(json_root).as_posix(), json.load(fh)))
-    return labels
 
 
 def read_entries(source: Path) -> list[dict]:
     """Read the label files and match each to its audio.
 
     Args:
-        source: Path returned by :func:`resolve_source`: ``Audio.tar`` or a
-            directory holding the extracted ``Audio`` folder.
+        source: ``Audio.tar`` from :func:`resolve_source`.
 
     Returns:
-        list[dict]: Keys ``utt_id``, ``speaker``, ``split``, ``label`` and the
-        audio: ``source`` (a file path) for an extracted folder, or
-        ``archive``, ``offset`` and ``size`` for the archive. Sorted by id.
+        list[dict]: Keys ``utt_id``, ``speaker``, ``split``, ``label`` and
+        where the audio lies in the archive: ``archive``, ``offset`` and
+        ``size``. Sorted by id.
 
     Raises:
         ValueError: If a label is unknown or there are too few utterances.
@@ -223,12 +207,7 @@ def read_entries(source: Path) -> list[dict]:
     """
     valid_groups = {str(g) for g in _CFG["valid_groups"]}
     test_groups = {str(g) for g in _CFG["test_groups"]}
-    in_archive = source.is_file()
-    if in_archive:
-        labels, audio = _scan_archive(source)
-    else:
-        labels = _scan_tree(source)
-        wav_root = source / _CFG["wav_dir"]
+    labels, audio = _scan_archive(source)
 
     entries = []
     for json_name, row in sorted(labels):
@@ -249,19 +228,13 @@ def read_entries(source: Path) -> list[dict]:
             "split": split,
             "label": _EMOTION_MAP[emotion],
         }
-        if in_archive:
-            location = audio.get(row["file_path"])
-            if location is None:
-                raise FileNotFoundError(
-                    f"Audio listed in the labels is missing from {source}: "
-                    f"{_CFG['wav_dir']}/{row['file_path']}"
-                )
-            entry.update(archive=str(source), offset=location[0], size=location[1])
-        else:
-            wav = wav_root / row["file_path"]
-            if not wav.is_file():
-                raise FileNotFoundError(f"Audio listed in the labels is missing: {wav}")
-            entry["source"] = str(wav)
+        location = audio.get(row["file_path"])
+        if location is None:
+            raise FileNotFoundError(
+                f"Audio listed in the labels is missing from {source}: "
+                f"{_CFG['wav_dir']}/{row['file_path']}"
+            )
+        entry.update(archive=str(source), offset=location[0], size=location[1])
         entries.append(entry)
     if len(entries) < int(_CFG["expected_utterances"]):
         raise ValueError(
@@ -366,22 +339,18 @@ class EmotiontalkBuilder(DatasetBuilder):
             wav = wav_dir / f"{entry['utt_id']}.wav"
             if wav.is_file():
                 return wav
-            if "archive" in entry:
-                # Read the member's bytes from the archive and pipe them in.
-                with open(entry["archive"], "rb") as fh:
-                    fh.seek(entry["offset"])
-                    data = fh.read(entry["size"])
-                if len(data) != entry["size"]:
-                    raise ValueError(f"Truncated archive: {entry['archive']}")
-                source_arg, stdin = "pipe:0", data
-            else:
-                source_arg, stdin = entry["source"], None
+            # Read the member's bytes from the archive and pipe them in.
+            with open(entry["archive"], "rb") as fh:
+                fh.seek(entry["offset"])
+                data = fh.read(entry["size"])
+            if len(data) != entry["size"]:
+                raise ValueError(f"Truncated archive: {entry['archive']}")
             part = wav.with_suffix(wav.suffix + ".part")
             subprocess.run(
                 [
                     ffmpeg,
                     "-i",
-                    source_arg,
+                    "pipe:0",
                     "-ac",
                     "1",
                     "-ar",
@@ -394,7 +363,7 @@ class EmotiontalkBuilder(DatasetBuilder):
                     "error",
                     str(part),
                 ],
-                input=stdin,
+                input=data,
                 check=True,
             )
             part.replace(wav)

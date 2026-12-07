@@ -1,7 +1,11 @@
 builder:
   # Source layout ---------------------------------------------------------
-  # `<speaker>_<Emotion>/*.wav`, one directory per downloaded archive. The file
-  # names carry neither speaker nor emotion, so the directory name is the label.
+  # One archive per speaker and emotion, `<speaker>_<Emotion>.tar.gz`, holding
+  # its `*.wav` files at the top level. The archives are kept as they are and
+  # read without extracting them. The file names carry neither speaker nor
+  # emotion, so the archive name gives the label. Point `EMOVDB` at the
+  # directory holding the archives, or let the recipe download them into
+  # `<recipe_dir>/download`.
   source_env_var: EMOVDB
   dataset_path: download
 
@@ -28,10 +32,9 @@ builder:
     - sam_Disgusted.tar.gz
     - sam_Neutral.tar.gz
     - sam_Sleepy.tar.gz
-  remove_archive: true
 
   # Labels ----------------------------------------------------------------
-  # Directory emotion (lower-cased) to manifest label.
+  # Archive emotion (lower-cased) to manifest label.
   emotion_map:
     amused: amused
     angry: angry

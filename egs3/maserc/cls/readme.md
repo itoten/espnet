@@ -47,7 +47,7 @@ Things to know when reading the scores:
 Two environment variables control where the data lives. Both are optional and
 default to `download/` and `data/` under the recipe.
 
-- `MASERC` — the directory holding the extracted `Entire Marathi Dataset Corpus/` directory, or where to download it to
+- `MASERC` — the directory holding `maserc.zip` (kept as downloaded, not extracted), or where to download it to
 - `MASERC_OUTPUT` — where the converted audio and manifests are written
 
 ## The data
@@ -95,8 +95,10 @@ How these were counted: the emotion word in each file name, lower-cased, with th
 ## Download
 
 `prepare_source` downloads the zip (285 MB, SHA-256-checked) from
-[Mendeley Data](https://data.mendeley.com/datasets/b9jrrpdxgb) and extracts the
-wav files. Measured on one run: downloading and extracting took about 113 seconds;
+[Mendeley Data](https://data.mendeley.com/datasets/b9jrrpdxgb) as `maserc.zip`
+and keeps it as it is; `create_dataset` reads the wav files straight from the
+zip. Measured on one run (when the recipe still extracted the zip): downloading
+and extracting took about 113 seconds;
 `create_dataset`, `remove_long_short` and `prepare_labels` together took about
 77 seconds.
 

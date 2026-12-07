@@ -1,19 +1,21 @@
 builder:
   # Source layout ---------------------------------------------------------
-  # `data/mp3/<contributor>-<category>-<instance>.mp3`, e.g. `000001-01-1.mp3`
-  # (contributor 000001-000357, category 01-30, instance 1-3). Files are found
-  # recursively below the source directory.
+  # The commit's tarball is kept as it is and read without extracting it. Its
+  # recordings are `<repo>/data/mp3/<contributor>-<category>-<instance>.mp3`,
+  # e.g. `000001-01-1.mp3` (contributor 000001-000357, category 01-30, instance
+  # 1-3), found anywhere in the tarball. Point `EMOGATOR` at the directory
+  # holding `archive_name`, or let the recipe download it into
+  # `<recipe_dir>/download`.
   source_env_var: EMOGATOR
   dataset_path: download
 
   # Download --------------------------------------------------------------
   # GitHub repository fredbuhl/EmoGator (Apache-2.0), pinned commit. The
-  # tarball is about 490 MB; only the mp3 files are kept.
+  # tarball is about 490 MB; only the mp3 files are read.
   archive_url: https://codeload.github.com/fredbuhl/EmoGator/tar.gz/51eeca515a95f168ab73391cd9e7c975ab964429
   archive_name: EmoGator.tar.gz
-  # Fewer files means an interrupted extraction.
+  # Fewer mp3 files means a damaged download.
   expected_files: 32130
-  remove_archive: true
 
   # Labels ----------------------------------------------------------------
   # The category number in the file name to manifest label. The names are the

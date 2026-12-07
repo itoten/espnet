@@ -20,7 +20,7 @@ the Department of Dramatic Arts of Chulalongkorn University. It has 27,854 recor
 > as a practical reference for users. They are not peer-reviewed measurements and should not be
 > cited as research results; cite the corpus documentation instead.
 
-Checked on 2026-11-01 against the Hugging Face dataset `airesearch/thai-ser`, version 2.0 (2025-04-15, which fixed the calculation of `agreement`), repository revision `382232b5d45cbca5da82efe841e66e2b213713ae` (29 parquet files; `emotion_label.json`; downloaded 2026-10-28). Version 1.0 on GitHub has the same audio and majority labels. All counts cover every sample in the release, before any filtering by this recipe.
+Checked on 2026-11-01 against the Hugging Face dataset `airesearch/thai-ser`, version 2.0 (2025-04-15, which fixed the calculation of `agreement`), repository revision `382232b5d45cbca5da82efe841e66e2b213713ae` (29 parquet files; downloaded 2026-10-28). Version 1.0 on GitHub has the same audio and majority labels. All counts cover every sample in the release, before any filtering by this recipe.
 
 ### Access
 
@@ -32,11 +32,11 @@ Hugging Face, direct download, no sign-in.
 |---|---|---|
 | 27,854 | 200 | 41.6 |
 
-How these were counted: every entry of `emotion_label.json` (44.1 kHz FLAC, mono or stereo); 25,185 of them have a majority label and were converted (0.29 to 108.8 s, median 4.7 s; 37.7 hours); the hours of the whole release are the figure from the release description (41.6). Speakers are the 200 distinct `actor_id` values (112 women and 88 men according to the paper).
+How these were counted: every row of the 29 parquet files (44.1 kHz FLAC, mono or stereo); 25,185 of them have a majority label and were converted (0.29 to 108.8 s, median 4.7 s; 37.7 hours); the hours of the whole release are the figure from the release description (41.6). Speakers are the 200 distinct `actor_id` values (112 women and 88 men according to the paper).
 
 ### Files per label
 
-| label (`majority_emo` in `emotion_label.json`) | samples | hours | assigned to the actor (`assigned_emo`) |
+| label (`majority_emo` column) | samples | hours | assigned to the actor (`assigned_emo`) |
 |---|---|---|---|
 | Frustrated | 7,864 | 12.699 | 5,270 |
 | Neutral | 7,359 | 9.695 | 5,090 |
@@ -56,7 +56,7 @@ How these were counted: the `majority_emo` field (the majority of the crowd anno
 
 ### Listening test ratings in the release
 
-`emotion_label.json` holds, for every recording, the individual annotators' answers (`annotated`: 3 to 11 crowd annotators, audio only, several emotions may be chosen), the `agreement` and the majority emotion. 984 annotators passed a pre-test out of 1,759 applicants (paper). The paper reports alpha 0.413 for all recordings and 0.692 for agreement 0.71 or above, and the share of majority labels equal to the assigned emotion 0.592 and 0.772 respectively.
+The label columns of the release hold, for every recording, the individual annotators' answers (`annotated`: 3 to 11 crowd annotators, audio only, several emotions may be chosen), the `agreement` and the majority emotion. 984 annotators passed a pre-test out of 1,759 applicants (paper). The paper reports alpha 0.413 for all recordings and 0.692 for agreement 0.71 or above, and the share of majority labels equal to the assigned emotion 0.592 and 0.772 respectively.
 
 
 ## How it was recorded
@@ -143,15 +143,15 @@ number of annotators.
 Two environment variables control where the data lives. Both are optional and
 default to `download/` and `data/` under the recipe.
 
-- `THAISER` — the directory holding `emotion_label.json` and the extracted audio, or where to download it to
+- `THAISER` — the directory holding `data/*.parquet` of the release (the 29 files, kept as downloaded), or where to download them to
 - `THAISER_OUTPUT` — where the converted audio and manifests are written
 
 ## Download
 
 `prepare_source` downloads the 29 parquet files of the release from Hugging Face (12.7 GB;
-each file's size is checked), writes the usable recordings as FLAC files and the label columns
-(votes, agreement, the emotion asked for, actor, session and so on) to `emotion_label.json`,
-and deletes the parquet files. Reading them needs `pyarrow`. The release is CC BY-SA 4.0.
+each file's size is checked) and keeps them as published; `create_dataset` reads the labels
+(votes, agreement, the emotion asked for) and the FLAC recordings straight from them.
+Reading them needs `pyarrow`. The release is CC BY-SA 4.0.
 
 ## Splits
 
@@ -174,7 +174,8 @@ Measured on this machine. The download depends on the network.
 |---|---|
 | `create_dataset` (download of the 29 files, 12.7 GB, unpacking, conversion to 16 kHz with 16 workers) | 7 min 53 s; 14,182 of the 25,185 converted files already existed, so about 11,000 were converted |
 
-The extracted FLAC files take 5.0 GB and the converted data 4.1 GB.
+This was measured with an earlier version that wrote the recordings out as FLAC files
+(5.0 GB) before converting them. The parquet files take 12.7 GB and the converted data 4.1 GB.
 
 ## Quick start
 

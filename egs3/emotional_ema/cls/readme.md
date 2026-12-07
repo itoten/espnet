@@ -40,7 +40,7 @@ The recordings are 22.05 kHz mono, so `create_dataset` converts them to 16 kHz w
 Two environment variables control where the data lives. Both are optional and
 default to `download/` and `data/` under the recipe.
 
-- `EMOTIONAL_EMA` — the directory holding the extracted `EMA_5EMO_NSF/` wav files and `*_best_emo` tables, or where to download them to
+- `EMOTIONAL_EMA` — the directory holding `EMA_5EMO_NSF.zip` (kept as downloaded and not extracted), or where to download it to
 - `EMOTIONAL_EMA_OUTPUT` — where the converted audio and manifests are written
 
 ## The data
@@ -85,7 +85,7 @@ How these were counted: the `<utterance> <code>` lines of the `<group>_best_emo`
 ## Download
 
 `prepare_source` downloads `EMA_5EMO_NSF.zip` (548 MB, md5-checked) from
-[Zenodo](https://zenodo.org/records/19303746) and extracts the wav files and the `*_best_emo` tables. Measured on one run: about 27 minutes to download (about 290 KB/s);
+[Zenodo](https://zenodo.org/records/19303746) and keeps it as downloaded; `create_dataset` reads the wav files and the `*_best_emo` tables straight from the zip, without extracting it. Measured on one run: about 27 minutes to download (about 290 KB/s);
 `create_dataset`, `remove_long_short` and `prepare_labels` together took about 72 seconds.
 
 ## Splits

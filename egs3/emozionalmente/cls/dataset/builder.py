@@ -4,14 +4,19 @@ from __future__ import annotations
 
 import csv
 import hashlib
+import io
 import logging
 import os
-import zipfile
 from importlib import resources
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Iterator
 
 from espnet3.components.data.dataset_builder import DatasetBuilder
+from espnet3.utils.archive_utils import (
+    iter_archive_members,
+    list_archive_members,
+    read_archive_member,
+)
 from espnet3.utils.config_utils import load_config_with_defaults
 from espnet3.utils.download_utils import download_url
 
@@ -31,78 +36,50 @@ _EMOTION_MAP = {str(k): str(v) for k, v in _CFG["emotion_map"].items()}
 def iter_source_candidates(
     recipe_root: Path, source_dir: str | Path | None = None
 ) -> Iterator[Path]:
-    """Yield the directories that may hold the corpus tree, in order.
-
-    Each base is tried both directly and with the archive's own subdirectory
-    appended, so an archive unpacked as-is and a flattened copy both resolve.
+    """Yield the directories that may hold the corpus archive, in order.
 
     Args:
         recipe_root: Resolved recipe directory.
         source_dir: Explicit location, tried first when given.
 
     Yields:
-        Path: Candidate corpus roots, most specific first.
+        Path: Candidate directories for ``archive_name``.
     """
-    bases = []
     if source_dir:
-        bases.append(Path(source_dir).expanduser())
+        yield Path(source_dir).expanduser()
     env_value = os.environ.get(str(_CFG["source_env_var"]))
     if env_value:
-        bases.append(Path(env_value).expanduser())
-    bases.append(recipe_root / _CFG["dataset_path"])
-
-    for base in bases:
-        yield base
-        yield base / str(_CFG["archive_subdir"])
+        yield Path(env_value).expanduser()
+    yield recipe_root / _CFG["dataset_path"]
 
 
-def missing_source_entries(root: Path) -> list[str]:
-    """Return the corpus entries that are absent under ``root``.
-
-    Args:
-        root: Candidate corpus root.
-
-    Returns:
-        list[str]: Paths that a complete source tree would contain.
-    """
-    audio_dir = root / str(_CFG["audio_subdir"])
-    missing = []
-    if not (audio_dir.is_dir() and any(audio_dir.glob("*.wav"))):
-        missing.append(str(audio_dir))
-    missing.extend(
-        str(root / relpath)
-        for relpath in _CFG["split_tables"].values()
-        if not (root / str(relpath)).is_file()
-    )
-    return missing
-
-
-def resolve_source_root(
+def resolve_source_archive(
     recipe_root: Path, source_dir: str | Path | None = None
 ) -> Path:
-    """Return the first candidate holding both the audio and the split tables.
+    """Return the first candidate directory's copy of the corpus archive.
 
     Args:
         recipe_root: Resolved recipe directory.
         source_dir: Explicit location, tried first when given.
 
     Returns:
-        Path: Corpus root containing ``audio/`` and ``metadata/``.
+        Path: The archive as published (``archive_name``).
 
     Raises:
-        FileNotFoundError: If no candidate is complete.
+        FileNotFoundError: If no candidate holds the archive.
     """
+    archive_name = str(_CFG["archive_name"])
     checked = []
     for candidate in iter_source_candidates(recipe_root, source_dir):
-        missing = missing_source_entries(candidate)
-        if not missing:
-            return candidate
-        checked.append(f"{candidate} (missing: {', '.join(missing)})")
+        archive = candidate / archive_name
+        if archive.is_file():
+            return archive
+        checked.append(str(archive))
     raise FileNotFoundError(
-        "Emozionalmente source tree not found. Checked:\n  "
+        "Emozionalmente archive not found. Checked:\n  "
         + "\n  ".join(checked)
-        + f"\nSet ${_CFG['source_env_var']} to a corpus root, or let "
-        "`prepare_source` download it."
+        + f"\nSet ${_CFG['source_env_var']} to the directory holding "
+        f"{archive_name}, or let `prepare_source` download it."
     )
 
 
@@ -144,39 +121,15 @@ def _verify_md5(archive: Path, expected: str) -> None:
     logger.info("Checksum verified: %s", actual)
 
 
-def _extract_zip(archive: Path, destination: Path) -> None:
-    """Extract one zip archive into ``destination``.
-
-    Members are checked against the destination first: ``ZipFile.extractall``
-    does not reject absolute paths or ``..`` components on its own.
-
-    Args:
-        archive: Archive to read.
-        destination: Directory to extract into.
-
-    Raises:
-        ValueError: If a member would be written outside ``destination``.
-        zipfile.BadZipFile: If the archive is invalid.
-    """
-    logger.info("Extracting %s", archive.name)
-    destination = destination.resolve()
-    with zipfile.ZipFile(archive) as zf:
-        for name in zf.namelist():
-            if not (destination / name).resolve().is_relative_to(destination):
-                raise ValueError(f"{archive.name} escapes its destination: {name}")
-        zf.extractall(path=destination)
-
-
 def _download_source(destination: Path) -> None:
-    """Fetch, verify and unpack the corpus archive.
+    """Fetch and verify the corpus archive, keeping it as published.
 
     Args:
-        destination: Directory to unpack into.
+        destination: Directory to store the archive in.
 
     Raises:
         urllib.error.URLError: If the download fails.
         ValueError: If the checksum does not match.
-        zipfile.BadZipFile: If the archive cannot be extracted.
     """
     destination.mkdir(parents=True, exist_ok=True)
     archive_name = str(_CFG["archive_name"])
@@ -186,18 +139,20 @@ def _download_source(destination: Path) -> None:
     part = archive_path.with_suffix(archive_path.suffix + ".part")
     logger.info("Downloading %s (about 560 MB)", archive_name)
     download_url(url, part, logger=logger)
+    _verify_md5(part, str(_CFG["archive_md5"]))
     part.rename(archive_path)
-    _verify_md5(archive_path, str(_CFG["archive_md5"]))
-    _extract_zip(archive_path, destination)
-    if _CFG.get("remove_archive", False):
-        archive_path.unlink(missing_ok=True)
 
 
-def read_split_table(path: Path) -> list[tuple[str, str]]:
-    """Read one split table into ``(file name, label)`` pairs.
+def _member_name(*parts: str) -> str:
+    return "/".join([str(_CFG["archive_subdir"]), *parts])
+
+
+def read_split_table(archive: Path, name: str) -> list[tuple[str, str]]:
+    """Read one split table of the archive into ``(file name, label)`` pairs.
 
     Args:
-        path: Table to read.
+        archive: Corpus archive.
+        name: Member name of the table.
 
     Returns:
         list[tuple[str, str]]: One pair per row.
@@ -208,40 +163,42 @@ def read_split_table(path: Path) -> list[tuple[str, str]]:
     file_column = str(_CFG["file_column"])
     emotion_column = str(_CFG["emotion_column"])
     rows = []
-    with path.open("r", encoding="utf-8", newline="") as fh:
-        for row in csv.DictReader(fh):
-            emotion = row[emotion_column].strip()
-            if emotion not in _EMOTION_MAP:
-                raise ValueError(
-                    f"Unknown emotion {emotion!r} in {path}. "
-                    f"Known: {sorted(_EMOTION_MAP)}"
-                )
-            rows.append((row[file_column].strip(), _EMOTION_MAP[emotion]))
+    text = read_archive_member(archive, name).decode("utf-8")
+    for row in csv.DictReader(io.StringIO(text, newline="")):
+        emotion = row[emotion_column].strip()
+        if emotion not in _EMOTION_MAP:
+            raise ValueError(
+                f"Unknown emotion {emotion!r} in {name}. "
+                f"Known: {sorted(_EMOTION_MAP)}"
+            )
+        rows.append((row[file_column].strip(), _EMOTION_MAP[emotion]))
     return rows
 
 
-def read_entries(source_root: Path) -> list[dict[str, str]]:
+def read_entries(archive: Path) -> list[dict[str, str]]:
     """Read every split table into one row per utterance.
 
     The split is taken from which table a recording appears in, so it stays
     tied to the corpus rather than to a list repeated in the recipe.
 
     Args:
-        source_root: Corpus root holding ``audio/`` and ``metadata/``.
+        archive: Corpus archive, holding ``audio/`` and ``metadata/`` under
+            ``archive_subdir``.
 
     Returns:
-        list[dict[str, str]]: Keys ``utt_id``, ``source``, ``label`` and
-        ``split``.
+        list[dict[str, str]]: Keys ``utt_id``, ``source`` (member name),
+        ``label`` and ``split``.
 
     Raises:
         ValueError: If a recording appears in more than one split.
         FileNotFoundError: If a recording named in a table is absent.
     """
-    audio_dir = source_root / str(_CFG["audio_subdir"])
+    audio_subdir = str(_CFG["audio_subdir"])
     entries = []
     seen: dict[str, str] = {}
     for split, relpath in _CFG["split_tables"].items():
-        for file_name, label in read_split_table(source_root / str(relpath)):
+        table = _member_name(str(relpath))
+        for file_name, label in read_split_table(archive, table):
             clash = seen.get(file_name)
             if clash is not None:
                 raise ValueError(
@@ -251,18 +208,19 @@ def read_entries(source_root: Path) -> list[dict[str, str]]:
             seen[file_name] = split
             entries.append(
                 {
-                    "utt_id": f"emozionalmente-{Path(file_name).stem}",
-                    "source": str(audio_dir / file_name),
+                    "utt_id": f"emozionalmente-{PurePosixPath(file_name).stem}",
+                    "source": _member_name(audio_subdir, file_name),
                     "label": label,
                     "split": split,
                 }
             )
 
-    missing = [e for e in entries if not Path(e["source"]).is_file()]
+    members = set(list_archive_members(archive))
+    missing = [e for e in entries if e["source"] not in members]
     if missing:
         raise FileNotFoundError(
             f"{len(missing)} recording(s) named in the split tables are absent "
-            f"under {audio_dir}, starting with {Path(missing[0]['source']).name}. "
+            f"from {archive.name}, starting with {missing[0]['source']}. "
             "The archive is probably incomplete; remove it and let "
             "`prepare_source` fetch it again."
         )
@@ -277,8 +235,8 @@ def read_entries(source_root: Path) -> list[dict[str, str]]:
 class EmozionalmenteBuilder(DatasetBuilder):
     """Prepare Emozionalmente for the classification recipe.
 
-    The corpus ships 16 kHz mono WAV, so `build()` converts nothing and only
-    writes one manifest per split.
+    The corpus ships 16 kHz mono WAV, so `build()` copies each recording out of
+    the archive unchanged and writes one manifest per split.
     """
 
     def is_source_prepared(
@@ -287,9 +245,9 @@ class EmozionalmenteBuilder(DatasetBuilder):
         source_dir: str | Path | None = None,
         **_kwargs,
     ) -> bool:
-        """Check whether a complete source tree is reachable."""
+        """Check whether the corpus archive is reachable."""
         try:
-            resolve_source_root(Path(recipe_dir).resolve(), source_dir)
+            resolve_source_archive(Path(recipe_dir).resolve(), source_dir)
         except FileNotFoundError:
             return False
         return True
@@ -300,7 +258,10 @@ class EmozionalmenteBuilder(DatasetBuilder):
         source_dir: str | Path | None = None,
         **_kwargs,
     ) -> None:
-        """Download and unpack the corpus unless it is already available.
+        """Download the corpus archive unless it is already available.
+
+        The archive is kept as published; `build()` reads the recordings from
+        it without extracting them.
 
         Args:
             recipe_dir: Recipe directory, used to resolve relative locations.
@@ -308,7 +269,7 @@ class EmozionalmenteBuilder(DatasetBuilder):
                 variable and the recipe-local download directory.
 
         Raises:
-            FileNotFoundError: If the tree is still incomplete afterwards.
+            FileNotFoundError: If the archive is still missing afterwards.
             ValueError: If the archive fails its checksum.
         """
         recipe_root = Path(recipe_dir).resolve()
@@ -318,7 +279,7 @@ class EmozionalmenteBuilder(DatasetBuilder):
 
         destination = next(iter_source_candidates(recipe_root, source_dir))
         _download_source(destination)
-        resolve_source_root(recipe_root, source_dir)
+        resolve_source_archive(recipe_root, source_dir)
 
     def is_built(self, recipe_dir: str | Path, **_kwargs) -> bool:
         """Check whether every split manifest already exists."""
@@ -334,7 +295,10 @@ class EmozionalmenteBuilder(DatasetBuilder):
         source_dir: str | Path | None = None,
         **_kwargs,
     ) -> None:
-        """Write one TSV manifest per split.
+        """Copy the recordings out of the archive and write one TSV manifest per split.
+
+        The recordings are already 16 kHz mono WAV, so they are written as they
+        are stored in the archive, without re-encoding.
 
         Args:
             recipe_dir: Recipe directory, used to resolve relative locations.
@@ -343,17 +307,36 @@ class EmozionalmenteBuilder(DatasetBuilder):
         Raises:
             FileNotFoundError: If the corpus or a referenced recording is
                 missing.
+            ValueError: If the archive fails its checksum.
         """
         recipe_root = Path(recipe_dir).resolve()
-        source_root = resolve_source_root(recipe_root, source_dir)
+        archive = resolve_source_archive(recipe_root, source_dir)
         data_root = resolve_data_root(recipe_root)
 
-        entries = read_entries(source_root)
+        wav_dir = data_root / str(_CFG["wav_subdir"])
+        wav_dir.mkdir(parents=True, exist_ok=True)
+
+        _verify_md5(archive, str(_CFG["archive_md5"]))
+        entries = read_entries(archive)
+
+        by_member = {entry["source"]: entry for entry in entries}
+        pending = [
+            name
+            for name, entry in by_member.items()
+            if not (wav_dir / f"{entry['utt_id']}.wav").is_file()
+        ]
+        logger.info("Copying %d recording(s) from %s", len(pending), archive.name)
+        for name, data in iter_archive_members(archive, pending):
+            wav = wav_dir / f"{by_member[name]['utt_id']}.wav"
+            part = wav.with_suffix(wav.suffix + ".part")
+            part.write_bytes(data)
+            part.replace(wav)
+
         rows: dict[str, list[tuple[str, str, str]]] = {
             split: [] for split in _CFG["manifest_paths"]
         }
         for entry in entries:
-            wav = Path(entry["source"]).resolve()
+            wav = (wav_dir / f"{entry['utt_id']}.wav").resolve()
             rows[entry["split"]].append((entry["utt_id"], str(wav), entry["label"]))
 
         for split, relpath in _CFG["manifest_paths"].items():

@@ -1,7 +1,10 @@
 builder:
   # Source layout ---------------------------------------------------------
-  # `emospeech-dataset-v1/<location>/<keyword>-<environment>-<emotion>-<stamp>-
-  # <user hash>.wav`; the folder names the place of recording.
+  # The Kaggle zip is kept as it is and read without extracting it. Its
+  # recordings are `emospeech-dataset-v1/<location>/<keyword>-<environment>-
+  # <emotion>-<stamp>-<user hash>.wav`; the folder names the place of recording.
+  # Point `EMOSPEECH_KEYWORDS` at the directory holding `archive_name`, or let
+  # the recipe download it into `<recipe_dir>/download`.
   source_env_var: EMOSPEECH_KEYWORDS
   dataset_path: download
 
@@ -11,8 +14,10 @@ builder:
   # (~/.kaggle/access_token or $KAGGLE_API_TOKEN), as jlcorpus/cls does.
   kaggle_url: https://www.kaggle.com/datasets/ujjwal9/emospeech
   kaggle_dataset: ujjwal9/emospeech
-  remove_archive: true
-  # Fewer files means an incomplete extraction.
+  # The name the Kaggle CLI gives the zip (`<dataset slug>.zip`). A zip
+  # downloaded from the web page is called `archive.zip`; rename it.
+  archive_name: emospeech.zip
+  # Fewer wav files means a damaged download.
   # Byte-identical recordings with one label are kept once when true; false keeps
   # every copy (the count check is then skipped). Label-conflicting copies are always dropped.
   exclude_duplicates: true

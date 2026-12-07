@@ -1,25 +1,35 @@
 builder:
   # Source layout ---------------------------------------------------------
-  # CREMA-D ships one flat directory of 16 kHz mono WAV files named
-  # `<actor>_<sentence>_<emotion>_<intensity>.wav`, so the labels come from the
-  # file names and no annotation file is read. Point `CREMAD` at a directory
-  # that already holds `AudioWAV`, or let the recipe download into
-  # `<recipe_dir>/download`.
+  # CREMA-D ships one flat directory, `AudioWAV/`, of 7,442 16 kHz mono WAV
+  # files named `<actor>_<sentence>_<emotion>_<intensity>.wav`, so the labels
+  # come from the file names and no annotation file is read. The files are
+  # kept packed in one uncompressed tar (`archive_name`) whose members are
+  # named by their repository path (`AudioWAV/<name>.wav`) and read from it
+  # without extracting. Point `CREMAD` at the directory holding the tar, or
+  # let the recipe download into `<recipe_dir>/download`.
   source_env_var: CREMAD
   dataset_path: download
+  archive_name: cremad_001.tar
   audio_subdir: AudioWAV
 
   # Download --------------------------------------------------------------
-  # The corpus lives in a GitHub repository; `prepare_source()` clones it
-  # shallowly because the WAV files are not published as a single archive.
+  # The corpus lives in a GitHub repository with the audio in Git LFS; it is
+  # not published as an archive. `prepare_source()` clones it shallowly into
+  # a staging folder, fetches only `AudioWAV/*.wav` from LFS (the MP3 and
+  # video copies are left out), packs `AudioWAV/` and `pack_files` into
+  # `archive_name` and removes the folder. Needs git-lfs.
   repo_url: https://github.com/CheyneyComputerScience/CREMA-D.git
+  pack_files:
+    - LICENSE.txt
+    - README.md
 
   # Build outputs ---------------------------------------------------------
-  # The audio is already 16 kHz mono, so `build()` only writes manifests and
-  # leaves the WAV files where they are. Set `CREMAD_OUTPUT` to keep the
-  # manifests outside the recipe.
+  # The audio is already 16 kHz mono, so `build()` copies each WAV file
+  # unchanged into `<output>/wav/` and writes the manifests. Set
+  # `CREMAD_OUTPUT` to keep the data outside the recipe.
   output_env_var: CREMAD_OUTPUT
   data_path: data
+  wav_subdir: wav
   sampling_rate: 16000
 
   # The file names carry three-letter codes, not words, so they have to be

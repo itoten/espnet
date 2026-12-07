@@ -97,14 +97,15 @@ not checked; see the Kaggle page.
 
 `prepare_source` downloads the zip with the Kaggle CLI (`kaggle`, which needs an
 API token from https://www.kaggle.com/settings/api in `~/.kaggle/access_token` or
-`$KAGGLE_API_TOKEN`), extracts it into `$CBESD` and deletes the zip, as
-`egs3/jlcorpus/cls` does. A zip downloaded by hand also works: extract it into
-`$CBESD` so that `BESD/` lies inside it.
+`$KAGGLE_API_TOKEN`) into `$CBESD` as `bilingual-emotion-speech-datasetbesd.zip`
+and keeps it as it is, as `egs3/jlcorpus/cls` does; `create_dataset` reads the
+recordings straight from the zip. A zip downloaded by hand from the Kaggle page
+also works: put it in `$CBESD` under that name.
 
 Two environment variables control where the data lives. Both are optional and
 default to `download/` and `data/` under the recipe.
 
-- `CBESD` — the directory holding `BESD/`
+- `CBESD` — the directory holding `bilingual-emotion-speech-datasetbesd.zip` (kept as downloaded, not extracted), or where to download it to
 - `CBESD_OUTPUT` — where the converted audio and manifests are written
 
 ## Download

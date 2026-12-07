@@ -1,22 +1,21 @@
 builder:
   # Source layout ---------------------------------------------------------
+  # The published zip is kept as it is and read without extracting it. Inside,
   # EmoDB 2.0 ships 16 kHz mono WAV under `wav/` plus audformat metadata saved
   # as plain CSV, so the tables are read with the standard library and `audb`
-  # is not a dependency. Point `EMODB` at a directory holding `wav/` and the
-  # `db.*.csv` tables, or let the recipe download into `<recipe_dir>/download`.
+  # is not a dependency. Point `EMODB` at the directory holding `archive_name`,
+  # or let the recipe download it into `<recipe_dir>/download`.
   source_env_var: EMODB
   dataset_path: download
-  # The archive unpacks into this subdirectory; both layouts are accepted.
+  # Top-level directory of the archive's members.
   archive_subdir: emodb_2.0
-  audio_subdir: wav
 
   # Download --------------------------------------------------------------
-  # Zenodo record 17651657 (DOI 10.5281/zenodo.17651657), CC-BY-4.0. The
-  # archive is a zip, which `espnet3.utils.download_utils` cannot open, so
-  # `prepare_source` extracts it itself.
+  # Zenodo record 17651657 (DOI 10.5281/zenodo.17651657), CC-BY-4.0, 111 MB;
+  # the MD5 is the one Zenodo lists for the file.
   base_url: https://zenodo.org/records/17651657/files/
   archive_name: emodb_2.0.zip
-  remove_archive: true
+  archive_md5: 1177acbd4ea8fb2d39e282a922dada66
 
   # Metadata --------------------------------------------------------------
   # `db.files.csv` carries the speaker, the emotion tables carry the label.
@@ -70,11 +69,12 @@ builder:
     test: manifest/test.tsv
 
   # Build outputs ---------------------------------------------------------
-  # The audio is already 16 kHz mono, so `build()` only writes manifests and
-  # leaves the WAV files where the corpus was unpacked. Set `EMODB_OUTPUT` to
-  # keep the manifests outside the recipe.
+  # The audio is already 16 kHz mono, so `build()` copies each recording out
+  # of the archive unchanged, named after its utterance id, and writes the
+  # manifests. Set `EMODB_OUTPUT` to keep them outside the recipe.
   output_env_var: EMODB_OUTPUT
   data_path: data
+  wav_subdir: wav
   sampling_rate: 16000
 
 dataset:

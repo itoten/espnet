@@ -28,7 +28,7 @@ uneven: `1157` has 150 recordings with no `calm` or `happy`, and `7895` has 273 
 Two environment variables control where the data lives. Both are optional and
 default to `download/` and `data/` under the recipe.
 
-- `TUREVDB` — the extracted `Sound Source/` directory, or where to download it to
+- `TUREVDB` — the directory holding `turevdb.zip` (the repository archive, kept as downloaded, not extracted), or where to download it to
 - `TUREVDB_OUTPUT` — where the converted audio and manifests are written
 
 ## The data
@@ -75,7 +75,8 @@ According to the paper (not in the repository), three graduate students rated th
 ## Download
 
 `prepare_source` downloads the repository archive from GitHub, pinned to the
-latest commit, and extracts only the WAV files under `Sound Source/`. The
+latest commit, and keeps it as it is (`turevdb.zip`); `create_dataset` reads only
+the WAV files under `Sound Source/` straight from the zip. The
 repository's README states CC BY-NC-ND 4.0, while its LICENSE file is the GNU GPL v3 (and
 GitHub lists GPL-3.0); the two disagree and the authors' intent is unverified.
 

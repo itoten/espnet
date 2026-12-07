@@ -22,7 +22,7 @@ recordings are mono at 44.1 or 22.05 kHz, so `create_dataset` converts them to
 Two environment variables control where the data lives. Both are optional and
 default to `download/` and `data/` under the recipe.
 
-- `SHEMO` — the extracted `female.zip` and `male.zip`, or where to download them to
+- `SHEMO` — the directory holding `female.zip` and `male.zip` (kept as downloaded and not extracted), or where to download them to
 - `SHEMO_OUTPUT` — where the converted audio and manifests are written
 
 ## The data
@@ -68,7 +68,10 @@ How these were counted: the emotion letter of each file name. The release has no
 
 `prepare_source` downloads `female.zip` (374 MB) and `male.zip` (497 MB) from
 the authors' GitHub repository, pinned to its latest commit. The files are Git
-LFS objects, so they are fetched from `media.githubusercontent.com`. The
+LFS objects, so they are fetched from `media.githubusercontent.com`, and are
+checked against the size and SHA-256 in their LFS pointer files. They are kept
+as downloaded; `create_dataset` reads the recordings straight from them,
+without extracting. The
 README offers the corpus "for academic purposes free of charge"; the repository
 carries no separate license file.
 

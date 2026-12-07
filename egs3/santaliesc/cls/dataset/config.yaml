@@ -1,21 +1,23 @@
 builder:
   # Source layout ---------------------------------------------------------
-  # The archive unpacks to
+  # The published zip is kept as it is and read without extracting it. Its
+  # members are
   # `SantaliESC (Santali Emotional Speech Corpus)/<Emotion>/Statement <n>/03-01-01-<EE>-<SS>-<NN>.wav`:
   # five emotion folders (Angry, Happy, Neutral, Sad, Surprise), five
   # statement folders in each, and 80 files per statement folder. In the file
   # name, EE is the emotion (01 Angry ... 05 Surprise, matching the folder),
   # SS the statement and NN runs from 01 to 80 in every folder. The Zenodo
-  # record does not document the naming. `build()` walks the whole tree and
+  # record does not document the naming. `build()` lists every member and
   # labels each file from its path with the rules below; if a file cannot be
   # labelled, the build stops and prints a sample of the paths. Every file
-  # found is listed in `<SANTALIESC_OUTPUT>/source_files.txt`, and the members
-  # of a downloaded archive in `<SANTALIESC_OUTPUT>/archive_members.txt`.
+  # member is listed in `<SANTALIESC_OUTPUT>/source_files.txt`. Point
+  # `SANTALIESC` at the directory holding `archive_name`, or let the recipe
+  # download it into `<recipe_dir>/download`.
   source_env_var: SANTALIESC
   dataset_path: download
   # The record states WAV. Other extensions are counted and reported, not read.
   audio_extensions: [".wav"]
-  # Paths (relative to the source root, `/`-separated) matching any of these
+  # Member paths (`/`-separated) matching any of these
   # are skipped: macOS resource forks that also end in `.wav`.
   ignore_path_re:
     - "(^|/)__MACOSX/"
@@ -29,7 +31,6 @@ builder:
   base_url: https://zenodo.org/api/records/20702265/files
   archive_name: "SantaliESC (Santali Emotional Speech Corpus)-20260615T095634Z-3-001.zip"
   archive_md5: 774b4335cfc4da2f2ed29e09cfb26847
-  remove_archive: true
 
   # Labels ----------------------------------------------------------------
   # The record names five acted emotions: Angry, Happy, Neutral, Sad,
@@ -130,7 +131,6 @@ builder:
   data_path: data
   wav_subdir: wav
   sampling_rate: 16000
-  archive_members_file: archive_members.txt
   source_files_file: source_files.txt
 
 dataset:

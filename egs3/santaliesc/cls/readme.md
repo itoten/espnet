@@ -12,19 +12,19 @@ record states 2,000 recordings from 80 speakers aged 18 to 60: five sentences
 3-5 s WAV files at 48 kHz.
 
 The record does not describe how the files inside the archive are named. The
-archive unpacks to `<Emotion>/Statement <n>/03-01-01-<EE>-<SS>-<NN>.wav` (see
+archive holds `<Emotion>/Statement <n>/03-01-01-<EE>-<SS>-<NN>.wav` (see
 "The data"); the label is read from the emotion folder and the speaker from
 `NN`, with the rules `emotion_aliases` and `speaker_re` in
 `dataset/config.yaml`. If a file cannot be labelled, `create_dataset` stops
-and prints a sample of the paths it found. Every file found under the source
-root is listed in `source_files.txt`, and the members of a downloaded archive
-in `archive_members.txt`, both under the output directory. `create_dataset`
-converts all recordings to 16 kHz mono 16-bit PCM with ffmpeg.
+and prints a sample of the paths it found. Every file in the archive is listed
+in `source_files.txt` under the output directory. `create_dataset` reads the
+recordings straight from the archive, without extracting it, and converts them
+to 16 kHz mono 16-bit PCM with ffmpeg.
 
 Two environment variables control where the data lives. Both are optional and
 default to `download/` and `data/` under the recipe.
 
-- `SANTALIESC` — an existing unpacked copy of the archive, or where to download it to
+- `SANTALIESC` — the directory holding the downloaded zip (kept as downloaded and not extracted), or where to download it to
 - `SANTALIESC_OUTPUT` — where the resampled audio, manifests and file lists are written
 
 ## The data
@@ -45,7 +45,7 @@ Zenodo, direct download, no sign-in.
 |---|---|---|
 | 2,000 | 80 | 2.27 |
 
-How these were counted: every `.wav` in the archive (no other files); hours from the WAV headers (2.32 to 7.98 s). All are stereo: 1,975 at 48 kHz and 25 at 44.1 kHz. The archive unpacks to `SantaliESC (Santali Emotional Speech Corpus)/<Emotion>/Statement <n>/03-01-01-<EE>-<SS>-<NN>.wav`, 80 files in each of the 25 emotion/statement folders. Speakers are the values of `NN` (01 to 80), which the record does not explain; they are read as speakers because each value occurs once in every folder, matching the record's 80 speakers x 5 statements x 5 emotions.
+How these were counted: every `.wav` in the archive (no other files); hours from the WAV headers (2.32 to 7.98 s). All are stereo: 1,975 at 48 kHz and 25 at 44.1 kHz. The archive holds `SantaliESC (Santali Emotional Speech Corpus)/<Emotion>/Statement <n>/03-01-01-<EE>-<SS>-<NN>.wav`, 80 files in each of the 25 emotion/statement folders. Speakers are the values of `NN` (01 to 80), which the record does not explain; they are read as speakers because each value occurs once in every folder, matching the record's 80 speakers x 5 statements x 5 emotions.
 
 ### Files per label
 
@@ -74,7 +74,7 @@ How these were counted: the emotion folder of each file; the code `EE` in the fi
 `prepare_source` downloads
 `SantaliESC (Santali Emotional Speech Corpus)-20260615T095634Z-3-001.zip`
 (892 MB) from [Zenodo](https://zenodo.org/records/20702265), checks it against
-the MD5 the record lists, unpacks it and deletes the archive. The corpus is
+the MD5 the record lists and keeps it as downloaded. The corpus is
 CC BY 4.0.
 
 ## Splits

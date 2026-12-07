@@ -161,8 +161,9 @@ commercial release.
 
 Both are optional.
 
-- `RASA` - where the Hugging Face files are placed while downloading (default `download/`
-  under the recipe)
+- `RASA` - the directory holding `<Language>/*.parquet` of the release (the 1,317 files,
+  kept as downloaded, 388 GB), or where to download them to (default `download/` under the
+  recipe)
 - `RASA_OUTPUT` - where the converted audio, progress files and manifests are written
   (default `data/`); about 125 GB
 
@@ -173,10 +174,12 @@ Hugging Face, open the dataset page and agree to share your username and email w
 authors**, and make your token available (`huggingface-cli login` or `$HF_TOKEN`).
 Without this, `prepare_source` stops with an error that says so.
 
-`prepare_source` goes through the 22 languages and the 1,317 parquet files (388 GB in
-total): 12 files in parallel are downloaded, converted to 16 kHz wav and deleted, so the
-raw data is never on disk at once. A progress file per parquet file lets an interrupted
-run continue. Measured: download and conversion took about 5 hours in total;
+`prepare_source` downloads the 1,317 parquet files of the pinned revision (388 GB in
+total, 12 files in parallel, each checked against its size in the repository listing) and
+keeps them as published. `create_dataset` reads the utterances straight from them and
+converts them to 16 kHz wav, 12 files in parallel; a progress file per parquet file lets an
+interrupted run continue. Measured with an earlier version that downloaded, converted and
+deleted each file in turn: download and conversion took about 5 hours in total;
 `collect_stats` took about 15 minutes.
 
 ## Splits

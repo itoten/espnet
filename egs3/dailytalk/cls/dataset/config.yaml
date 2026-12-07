@@ -1,20 +1,23 @@
 builder:
   # Source layout ---------------------------------------------------------
+  # The published zip is kept as it is and read without extracting it. Inside,
   # `<root>/metadata.json` holds the per-utterance emotion; the recordings are
-  # `<root>/data/<dialog>/<utterance>_<speaker>_d<dialog>.wav`.
+  # `<root>/data/<dialog>/<utterance>_<speaker>_d<dialog>.wav`, where `<root>`
+  # is the zip's root or its `dailytalk/` folder. Point `DAILYTALK` at the
+  # directory holding `archive_name`, or let the recipe download it into
+  # `<recipe_dir>/download`.
   source_env_var: DAILYTALK
   dataset_path: download
 
   # Download --------------------------------------------------------------
   # Public Google Drive file linked from github.com/keonlee9420/DailyTalk,
   # CC BY-SA 4.0 (5.3 GB zip, 23,773 wav files). Only the wav files and
-  # metadata.json are kept.
+  # metadata.json are read.
   archive_name: dailytalk.zip
   archive_url: https://drive.usercontent.google.com/download?id=1nPrfJn3TcIVPc0Uf5tiAXUYLJceb_5k-&export=download&confirm=t
   archive_md5: e5dc6d792b7cf36da09fb12eeed58ad1
-  # Fewer files means an interrupted extraction.
+  # Fewer wav files means a damaged download.
   expected_files: 23773
-  remove_archive: true
 
   # Labels ----------------------------------------------------------------
   # The `emotion` field of metadata.json to manifest label. The label comes

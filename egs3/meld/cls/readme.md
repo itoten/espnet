@@ -6,10 +6,14 @@ FC head) on meld alone, and scores it on meld's own test split (7 classes:
 the other corpora here; MELD's own labels are `anger`/`disgust`/`fear`/`joy`/
 `neutral`/`sadness`/`surprise`).
 
-[MELD](https://affective-meld.github.io/) ships audio as MP4; `create_dataset`
-downloads the corpus if not already present, extracts it, converts every clip
-to 16 kHz mono WAV, and writes one manifest per split. `MELD` points at an
-existing MELD source tree, or where to download it to.
+[MELD](https://affective-meld.github.io/) ships audio as MP4; `prepare_source`
+downloads the corpus archive (`MELD.Raw.tar.gz`, about 11 GB) if not already
+present and keeps it as downloaded. `create_dataset` reads the annotations and
+the per-split clip archives nested in it without extracting them, converts
+every clip to 16 kHz mono WAV, and writes one manifest per split. Each nested
+archive is held in memory while it is read (the largest, `train.tar.gz`, is
+about 7.4 GB), so run this stage on a machine with enough RAM. `MELD` points
+at the directory holding `MELD.Raw.tar.gz`, or where to download it to.
 
 `remove_long_short` filters the train and valid splits to 0.2-30 s; the test
 split is left untouched so the reported scores cover the whole set.

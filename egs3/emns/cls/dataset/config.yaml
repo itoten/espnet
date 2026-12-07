@@ -1,8 +1,11 @@
 builder:
   # Source layout ---------------------------------------------------------
-  # EMNS is distributed as WebM recordings plus one pipe-separated metadata
-  # file. Point `EMNS` at a directory holding `cleaned_webm/` and
-  # `metadata.csv`, or let the recipe download into `<recipe_dir>/download`.
+  # EMNS is distributed as an archive of WebM recordings plus one
+  # pipe-separated metadata file. Both are kept as published; the recordings
+  # are read from the archive (members `cleaned_webm/<file>.webm`) without
+  # extracting it. Point `EMNS` at a directory holding `archive_name` and
+  # `metadata.csv`, or let the recipe download them into
+  # `<recipe_dir>/download`.
   source_env_var: EMNS
   dataset_path: download
   audio_subdir: cleaned_webm
@@ -10,11 +13,12 @@ builder:
 
   # Download --------------------------------------------------------------
   # OpenSLR 136 publishes raw and silence-trimmed variants; the trimmed one is
-  # used here. The archive is `.tar.xz`, which `espnet3.utils.download_utils`
-  # cannot open, so `prepare_source` extracts it itself.
+  # used here. OpenSLR publishes no checksum, so the byte sizes the server
+  # reports are checked.
   base_url: https://www.openslr.org/resources/136/
   archive_name: cleaned_webm.tar.xz
-  remove_archive: true
+  archive_bytes: 42345056
+  metadata_bytes: 311183
 
   # Metadata --------------------------------------------------------------
   # Rows marked `Needs Updating` have no recording: 1205 rows describe 1181

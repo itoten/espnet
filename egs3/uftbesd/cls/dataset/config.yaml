@@ -1,7 +1,9 @@
 builder:
   # Source layout ---------------------------------------------------------
-  # `<source>/UFTBESD_Metadata.csv` plus the wav files anywhere below
-  # `<source>` (the archive holds `UFTBESD/<MALE|FEMALE>/PERSON n(NAME)/SENTENCE k/`).
+  # `<source>/UFTBESD_Metadata.csv` next to `<source>/UFTBESD.zip`, both kept as
+  # published; the zip is read without extracting it. Its wav files are matched
+  # to the table by file name, wherever they sit (the archive holds
+  # `UFTBESD/<MALE|FEMALE>/PERSON n(NAME)/SENTENCE k/`).
   source_env_var: UFTBESD
   dataset_path: download
   labels_csv: UFTBESD_Metadata.csv
@@ -17,9 +19,8 @@ builder:
       url: https://data.mendeley.com/public-files/datasets/h3f8pjbw73/files/dfeb1d74-8cca-4d4e-bd4b-24f12a08e187/file_downloaded
       sha256: bcf895e7947dc8fd56a1e994586f849259042aab9e83693d6470b0618bbe2c91
   archive_name: UFTBESD.zip
-  # Fewer files means an interrupted extraction.
+  # Fewer wav files means a damaged download.
   expected_files: 1400
-  remove_archive: true
 
   # Labels ----------------------------------------------------------------
   # `emotion_label` column of the metadata to manifest label.

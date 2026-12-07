@@ -22,7 +22,7 @@ The label is the emotion the voice actors were asked to express (the target emot
 Two environment variables control where the data lives. Both are optional and
 default to `download/` and `data/` under the recipe.
 
-- `HIKIA` — the extracted `hi_kia/wav/` directory, or where to download it to
+- `HIKIA` — the directory holding `hi_kia_1.0.tar.gz` (kept as downloaded, not extracted), or where to download it to
 - `HIKIA_OUTPUT` — where the converted audio and manifests are written
 
 ## The data
@@ -69,10 +69,11 @@ How these were counted: the last letter of each file name; it agrees with the `e
 
 ## Download
 
-`prepare_source` downloads `hi_kia_1.0.tar.gz` (750 MB) from
-[Zenodo](https://zenodo.org/records/7091465) and extracts only its `wav/`
-directory; the rest of the archive is precomputed features and pretrained
-weights. The corpus is CC BY 4.0.
+`prepare_source` downloads `hi_kia_1.0.tar.gz` (750 MB, md5-checked) from
+[Zenodo](https://zenodo.org/records/7091465) and keeps it as it is;
+`create_dataset` reads only the recordings under its `wav/` directory straight
+from the archive. The rest of the archive is precomputed features and
+pretrained weights. The corpus is CC BY 4.0.
 
 ## Splits
 

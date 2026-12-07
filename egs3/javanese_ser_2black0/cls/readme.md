@@ -76,12 +76,14 @@ actors consented. Cite the repository.
 Two environment variables control where the data lives. Both are optional and
 default to `download/` and `data/` under the recipe.
 
-- `JAVANESE_SER_2BLACK0` — the directory holding the extracted wav files, or where to download them to
+- `JAVANESE_SER_2BLACK0` — the directory holding the ten zips (kept as downloaded and not extracted), or where to download them to
 - `JAVANESE_SER_2BLACK0_OUTPUT` — where the converted audio and manifests are written
 
 ## Download
 
-`prepare_source` downloads and unpacks the ten zips; this took about 6 seconds in
+`prepare_source` downloads the ten zips and keeps them as downloaded;
+`create_dataset` reads the wav files straight from them, without extracting.
+Downloading took about 6 seconds in
 a direct test and about 25 seconds with `curl`. `create_dataset`,
 `remove_long_short` and `prepare_labels` together took 1 minute 43 seconds on one
 run (the zips were already downloaded).

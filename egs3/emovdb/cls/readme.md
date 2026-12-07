@@ -11,15 +11,16 @@ emotional speech synthesis. It has 6893 utterances in five emotions: `amused`,
 `neutral` and `sleepy`.
 
 The corpus comes as one archive per speaker and emotion, and the file names
-inside carry neither (the same name appears in several archives). Each archive
-is therefore extracted into its own `<speaker>_<Emotion>/` directory, and the
-label is read from that directory name. The recordings mix 44.1 kHz and
+inside carry neither (the same name appears in several archives). The archives
+are kept as downloaded and not extracted; `create_dataset` reads the recordings
+straight from each archive and takes the speaker and label from the archive
+name. The recordings mix 44.1 kHz and
 16 kHz, so `create_dataset` resamples all of them to 16 kHz with ffmpeg.
 
 Two environment variables control where the data lives. Both are optional and
 default to `download/` and `data/` under the recipe.
 
-- `EMOVDB` — an existing `<speaker>_<Emotion>/` tree, or where to download it to
+- `EMOVDB` — the directory holding the 18 `<speaker>_<Emotion>.tar.gz` archives (kept as downloaded, not extracted), or where to download them to
 - `EMOVDB_OUTPUT` — where the resampled audio and manifests are written
 
 ## The data
@@ -75,7 +76,7 @@ By speaker and label (one row per archive):
 | sam | Neutral | 492 | 0.488 |
 | sam | Sleepy | 495 | 0.877 |
 
-How these were counted: the speaker and emotion name of each archive; the file names inside carry neither (the same name appears in several archives), so each archive must be extracted to its own directory. `josh` recorded only Amused, Neutral and Sleepy. Hours per label are measured in the same way as the total hours above and summed over the rows of that label. In this second table the hours are those of the files of each archive.
+How these were counted: the speaker and emotion name of each archive; the file names inside carry neither (the same name appears in several archives), so each archive must be read on its own. `josh` recorded only Amused, Neutral and Sleepy. Hours per label are measured in the same way as the total hours above and summed over the rows of that label. In this second table the hours are those of the files of each archive.
 
 ### Issues in the release
 

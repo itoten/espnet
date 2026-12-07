@@ -1,7 +1,10 @@
 builder:
   # Source layout ---------------------------------------------------------
+  # The published zip is kept as it is and read without extracting it. Its
+  # recordings are
   # `<speaker>/<emotion>/<session>/<speaker>_<emotion>_<session>_<item>.wav`
-  # below the extracted archive's own top folder.
+  # below the zip's own top folder. Point `JVNV` at the directory holding
+  # `archive_name`, or let the recipe download it into `<recipe_dir>/download`.
   source_env_var: JVNV
   dataset_path: download
 
@@ -9,9 +12,8 @@ builder:
   # The authors' site, CC BY-SA 4.0. No checksum is published.
   archive_url: https://ss-takashi.sakura.ne.jp/corpus/jvnv/jvnv_ver1.zip
   archive_name: jvnv_ver1.zip
-  # 4 speakers, 6 emotions; fewer files means an interrupted extraction.
+  # 4 speakers, 6 emotions; fewer files means a damaged download.
   expected_files: 1615
-  remove_archive: true
 
   # Labels ----------------------------------------------------------------
   # The folder/file name's emotion to manifest label.

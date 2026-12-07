@@ -1,6 +1,10 @@
 builder:
   # Source layout ---------------------------------------------------------
-  # Flat folder of `ss<set>_s<sentence>_sp<speaker>_<gender>_<emotion>.wav`.
+  # The archive Mendeley Data builds is kept as it is and read without
+  # extracting it. Its recordings are
+  # `ss<set>_s<sentence>_sp<speaker>_<gender>_<emotion>.wav`, under the
+  # archive's top folders. Point `BANSPEMO` at the directory holding
+  # `archive_name`, or let the recipe download it into `<recipe_dir>/download`.
   source_env_var: BANSPEMO
   dataset_path: download
 
@@ -9,9 +13,8 @@ builder:
   # checksum for the archive it builds on request.
   archive_url: https://data.mendeley.com/public-api/zip/rdwn4bs5ky/download/1
   archive_name: BanSpEmo.zip
-  # Fewer files means an interrupted extraction.
+  # Fewer wav files means a damaged download.
   expected_files: 792
-  remove_archive: true
 
   # Labels ----------------------------------------------------------------
   # The file name's emotion code to manifest label.

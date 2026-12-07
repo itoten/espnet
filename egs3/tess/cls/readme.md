@@ -30,7 +30,7 @@ annotation file is read. The recordings are 24.4 kHz (one is 96 kHz), so
 Two environment variables control where the data lives. Both are optional and
 default to `download/` and `data/` under the recipe.
 
-- `TESS` — an existing directory of the WAV files, or where to download it to
+- `TESS` — the directory holding `tess_001.tar` (the published files packed unchanged by `prepare_source`), or where to download to
 - `TESS_OUTPUT` — where the resampled audio and manifests are written
 
 ## The data
@@ -74,9 +74,11 @@ How these were counted: the last field of the file name `<speaker>_<word>_<emoti
 
 ## Download
 
-The dataset on Borealis Dataverse has no archive file. `prepare_source` asks
-Dataverse to zip all 2800 files (about 270 MB) and extracts the result. The
-corpus is CC BY-NC 4.0.
+The dataset on Borealis Dataverse has no archive file. `prepare_source` fetches
+the 2800 files one by one (about 270 MB), checks each against the MD5 that
+Dataverse lists, packs them unchanged into one uncompressed tar,
+`tess_001.tar`, and removes the single files; `create_dataset` reads the
+recordings straight from the tar. The corpus is CC BY-NC 4.0.
 
 ## Splits
 

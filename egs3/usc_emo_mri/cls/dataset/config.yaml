@@ -3,19 +3,21 @@ builder:
   # `USC-EMO-MRI/<speaker>/avi/<basename>_withaudio.avi` holds the MRI video
   # and the 20 kHz mono speech. `<speaker>/labels/meta` gives the emotion of
   # each utterance and `labels/utt_time_stamp` the start/end seconds inside
-  # the AVI. Speakers are f1-f5 and m1-m5.
+  # the AVI. Speakers are f1-f5 and m1-m5. The published zip is kept as it is
+  # and read without extracting it. Point `USC_EMO_MRI` at the directory
+  # holding `archive_name`, or let the recipe download it into
+  # `<recipe_dir>/download`.
   source_env_var: USC_EMO_MRI
   dataset_path: download
 
   # Download --------------------------------------------------------------
   # Zenodo record 19325044, CC BY 4.0 (1.49 GB zip). Only the AVI files and
-  # the label files are kept.
+  # the label files are read.
   archive_name: USC-EMO-MRI.zip
   archive_url: https://zenodo.org/api/records/19325044/files/USC-EMO-MRI.zip/content
   archive_md5: 65fa5b0cf0337a873227a490d56fdaf3
-  # Fewer AVI files means an interrupted extraction.
+  # Fewer AVI files means a damaged download.
   expected_avi: 356
-  remove_archive: true
 
   # Labels ----------------------------------------------------------------
   # `emotion ID` of `meta`: the final label from the listener evaluation.

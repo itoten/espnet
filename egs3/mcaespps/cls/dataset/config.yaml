@@ -1,6 +1,10 @@
 builder:
   # Source layout ---------------------------------------------------------
-  # One folder per emotion (`anger/`, ...) of `<speaker><emotion><sentence>.wav`.
+  # The published per-emotion zips are kept as they are and read without
+  # extracting them. Each holds one folder named after its emotion (`anger/`,
+  # ...) of `<speaker><emotion><sentence>.wav`. Point `MCAESPPS` at the
+  # directory holding the seven zips, or let the recipe download them into
+  # `<recipe_dir>/download`.
   source_env_var: MCAESPPS
   dataset_path: download
 
@@ -17,9 +21,8 @@ builder:
     - {name: sadness.zip, folder: sadness, code: "5", osf_id: 35e7k, md5: 2b483d038fb5ba402306dbad6e66498d}
     - {name: disgust.zip, folder: disgust, code: "6", osf_id: e5zyu, md5: 0fd22f63f8355cae728caddf617aa855}
     - {name: surprise.zip, folder: surprise, code: "7", osf_id: 5wm8j, md5: 42ef7c4fbe8ed891a8ccc8a62b5b8e6f}
-  # Fewer files means an interrupted extraction.
+  # Fewer wav files means a damaged download.
   expected_files: 6675
-  remove_archive: true
 
   # Labels ----------------------------------------------------------------
   # The file name's emotion digit to manifest label.

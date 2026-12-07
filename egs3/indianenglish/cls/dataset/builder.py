@@ -10,13 +10,13 @@ import re
 import shutil
 import subprocess
 import urllib.request
-import zipfile
 from importlib import resources
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from random import Random
 from typing import Iterator
 
 from espnet3.components.data.dataset_builder import DatasetBuilder
+from espnet3.utils.archive_utils import iter_archive_members, list_archive_members
 from espnet3.utils.config_utils import load_config_with_defaults
 
 logger = logging.getLogger(__name__)
@@ -36,14 +36,14 @@ _MEMBER_PATTERN = re.compile(r"([A-Za-z]+)/(\d+\.wav)")
 def iter_source_candidates(
     recipe_root: Path, source_dir: str | Path | None = None
 ) -> Iterator[Path]:
-    """Yield the directories that may hold the Indian English source tree, in order.
+    """Yield the directories that may hold the Indian English zip, in order.
 
     Args:
         recipe_root: Resolved recipe directory.
         source_dir: Explicit location, tried first when given.
 
     Yields:
-        Path: Candidate corpus roots, most specific first.
+        Path: Candidate directories for ``archive_name``.
     """
     if source_dir:
         yield Path(source_dir).expanduser()
@@ -53,35 +53,33 @@ def iter_source_candidates(
     yield recipe_root / _CFG["dataset_path"]
 
 
-def resolve_source_root(
+def resolve_source_archive(
     recipe_root: Path, source_dir: str | Path | None = None
 ) -> Path:
-    """Return the first candidate holding all Indian English recordings.
-
-    Recordings are looked up in the emotion folders below each candidate.
+    """Return the first candidate directory's copy of the corpus zip.
 
     Args:
         recipe_root: Resolved recipe directory.
         source_dir: Explicit location, tried first when given.
 
     Returns:
-        Path: Corpus root with ``listed_wavs`` recordings in its emotion
-        folders.
+        Path: The zip as published (``archive_name``).
 
     Raises:
-        FileNotFoundError: If no candidate holds ``listed_wavs`` recordings.
+        FileNotFoundError: If no candidate holds the zip.
     """
+    archive_name = str(_CFG["archive_name"])
     checked = []
     for candidate in iter_source_candidates(recipe_root, source_dir):
-        if candidate.is_dir() and len(_list_wavs(candidate)) >= _CFG["listed_wavs"]:
-            return candidate
-        checked.append(str(candidate))
+        archive = candidate / archive_name
+        if archive.is_file():
+            return archive
+        checked.append(str(archive))
     raise FileNotFoundError(
-        "Complete Indian English audio not found. Checked:\n  "
+        "Indian English zip not found. Checked:\n  "
         + "\n  ".join(checked)
-        + f"\nSet ${_CFG['source_env_var']} to a directory holding the "
-        "Indian English recordings (one folder per emotion), or let `prepare_source` "
-        "download them from Mendeley Data."
+        + f"\nSet ${_CFG['source_env_var']} to the directory holding "
+        f"{archive_name}, or let `prepare_source` download it from Mendeley Data."
     )
 
 
@@ -128,19 +126,14 @@ def _list_archive() -> dict:
 
 
 def _download_source(destination: Path) -> None:
-    """Download the zip, check it, and extract the recordings.
-
-    Only members named ``<Emotion>/<digits>.wav`` are written, to paths built
-    here, so the names inside the zip are not trusted. The zip is deleted
-    afterwards.
+    """Download the zip and check it, keeping it as published.
 
     Args:
-        destination: Directory that will hold one folder per emotion.
+        destination: Directory to store the zip in.
 
     Raises:
         urllib.error.URLError: If the download fails.
-        ValueError: If the zip does not match its listed size or SHA-256, or does
-            not hold ``listed_wavs`` recordings.
+        ValueError: If the zip does not match its listed size or SHA-256.
     """
     destination.mkdir(parents=True, exist_ok=True)
     info = _list_archive()
@@ -157,34 +150,31 @@ def _download_source(destination: Path) -> None:
         raise ValueError(f"{archive.name}: size or SHA-256 does not match")
     part.replace(archive)
 
-    written = 0
-    with zipfile.ZipFile(archive) as zf:
-        for member in zf.namelist():
-            match = _MEMBER_PATTERN.fullmatch(member)
-            if match is None or match.group(1).lower() not in _EMOTION_MAP:
-                continue
-            target = destination / match.group(1) / match.group(2)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            with zf.open(member) as src, target.open("wb") as dst:
-                shutil.copyfileobj(src, dst)
-            written += 1
-    if written != _CFG["listed_wavs"]:
+
+def _list_wavs(archive: Path) -> list[str]:
+    """List the ``<Emotion>/<digits>.wav`` members, sorted by folder then name.
+
+    Raises:
+        ValueError: If the zip does not hold ``listed_wavs`` recordings.
+    """
+    wavs = sorted(
+        (
+            name
+            for name in list_archive_members(archive)
+            if (match := _MEMBER_PATTERN.fullmatch(name)) is not None
+            and match.group(1).lower() in _EMOTION_MAP
+        ),
+        key=lambda name: PurePosixPath(name).parts,
+    )
+    if len(wavs) != _CFG["listed_wavs"]:
         raise ValueError(
-            f"Extracted {written} recordings, expected {_CFG['listed_wavs']}"
+            f"{archive.name} holds {len(wavs)} recordings, expected "
+            f"{_CFG['listed_wavs']}"
         )
-    archive.unlink()
-
-
-def _list_wavs(source_root: Path) -> list[Path]:
-    """List the recordings in the emotion folders, sorted by folder then name."""
-    wavs = []
-    for folder in sorted(p for p in source_root.iterdir() if p.is_dir()):
-        if folder.name.lower() in _EMOTION_MAP:
-            wavs.extend(sorted(folder.glob("*.wav")))
     return wavs
 
 
-def read_entries(source_root: Path) -> list[dict[str, str]]:
+def read_entries(archive: Path) -> list[dict[str, str]]:
     """Collect the distinct, unambiguous recordings, labeled by their folder.
 
     Recordings with identical content (SHA-256) are repeats. When they share a
@@ -192,22 +182,27 @@ def read_entries(source_root: Path) -> list[dict[str, str]]:
     recording is ambiguous and none of its copies is kept.
 
     Args:
-        source_root: Corpus root holding one folder per emotion.
+        archive: Corpus zip holding one folder per emotion.
 
     Returns:
-        list[dict[str, str]]: Keys ``utt_id``, ``source`` and ``label``.
+        list[dict[str, str]]: Keys ``utt_id``, ``source`` (member name) and
+        ``label``.
 
     Raises:
         FileNotFoundError: If no recording is found.
-        ValueError: If the number of recordings left is not ``expected_files``.
+        ValueError: If the zip does not hold ``listed_wavs`` recordings, or the
+            number of recordings left is not ``expected_files``.
     """
-    groups: dict[str, list[tuple[str, Path]]] = {}
-    for wav in _list_wavs(source_root):
+    names = _list_wavs(archive)
+    contents = dict(iter_archive_members(archive, names))
+    groups: dict[str, list[tuple[str, PurePosixPath]]] = {}
+    for name in names:
+        wav = PurePosixPath(name)
         label = _EMOTION_MAP[wav.parent.name.lower()]
-        sha256 = hashlib.sha256(wav.read_bytes()).hexdigest()
+        sha256 = hashlib.sha256(contents[name]).hexdigest()
         groups.setdefault(sha256, []).append((label, wav))
     if not groups:
-        raise FileNotFoundError(f"No Indian English audio under {source_root}")
+        raise FileNotFoundError(f"No Indian English audio in {archive}")
 
     entries = []
     for copies in groups.values():
@@ -290,9 +285,9 @@ class IndianEnglishBuilder(DatasetBuilder):
         source_dir: str | Path | None = None,
         **_kwargs,
     ) -> bool:
-        """Check whether an Indian English source tree is reachable."""
+        """Check whether the Indian English archive is reachable."""
         try:
-            resolve_source_root(Path(recipe_dir).resolve(), source_dir)
+            resolve_source_archive(Path(recipe_dir).resolve(), source_dir)
         except FileNotFoundError:
             return False
         return True
@@ -303,7 +298,10 @@ class IndianEnglishBuilder(DatasetBuilder):
         source_dir: str | Path | None = None,
         **_kwargs,
     ) -> None:
-        """Download and unpack the corpus unless it is already available.
+        """Download the corpus archive unless it is already available.
+
+        The archive is kept as published; `build()` reads the recordings from
+        it without extracting them.
 
         Args:
             recipe_dir: Recipe directory, used to resolve relative locations.
@@ -311,7 +309,7 @@ class IndianEnglishBuilder(DatasetBuilder):
                 variable and the recipe-local download directory.
 
         Raises:
-            FileNotFoundError: If the tree is still incomplete afterwards.
+            FileNotFoundError: If the archive is still missing afterwards.
         """
         recipe_root = Path(recipe_dir).resolve()
         if self.is_source_prepared(recipe_dir, source_dir):
@@ -320,7 +318,7 @@ class IndianEnglishBuilder(DatasetBuilder):
 
         destination = next(iter_source_candidates(recipe_root, source_dir))
         _download_source(destination)
-        resolve_source_root(recipe_root, source_dir)
+        resolve_source_archive(recipe_root, source_dir)
 
     def is_built(self, recipe_dir: str | Path, **_kwargs) -> bool:
         """Check whether every split manifest already exists."""
@@ -347,7 +345,7 @@ class IndianEnglishBuilder(DatasetBuilder):
             subprocess.CalledProcessError: If a resample fails.
         """
         recipe_root = Path(recipe_dir).resolve()
-        source_root = resolve_source_root(recipe_root, source_dir)
+        archive = resolve_source_archive(recipe_root, source_dir)
         data_root = resolve_data_root(recipe_root)
 
         ffmpeg = shutil.which("ffmpeg")
@@ -360,36 +358,46 @@ class IndianEnglishBuilder(DatasetBuilder):
         wav_dir.mkdir(parents=True, exist_ok=True)
         sampling_rate = str(_CFG["sampling_rate"])
 
-        entries = read_entries(source_root)
+        entries = read_entries(archive)
         assignment = assign_splits(entries)
+
+        by_member = {entry["source"]: entry for entry in entries}
+        pending = [
+            name
+            for name, entry in by_member.items()
+            if not (wav_dir / f"{entry['utt_id']}.wav").is_file()
+        ]
+        logger.info("Converting %d recording(s) from %s", len(pending), archive.name)
+        for name, data in iter_archive_members(archive, pending):
+            wav = wav_dir / f"{by_member[name]['utt_id']}.wav"
+            part = wav.with_suffix(wav.suffix + ".part")
+            subprocess.run(
+                [
+                    ffmpeg,
+                    "-i",
+                    "pipe:0",
+                    "-ac",
+                    "1",
+                    "-ar",
+                    sampling_rate,
+                    "-f",
+                    "wav",
+                    "-y",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    str(part),
+                ],
+                input=data,
+                check=True,
+            )
+            part.replace(wav)
 
         rows: dict[str, list[tuple[str, str, str]]] = {
             split: [] for split in _CFG["manifest_paths"]
         }
         for entry in entries:
             wav = wav_dir / f"{entry['utt_id']}.wav"
-            if not wav.is_file():
-                part = wav.with_suffix(wav.suffix + ".part")
-                subprocess.run(
-                    [
-                        ffmpeg,
-                        "-i",
-                        entry["source"],
-                        "-ac",
-                        "1",
-                        "-ar",
-                        sampling_rate,
-                        "-f",
-                        "wav",
-                        "-y",
-                        "-hide_banner",
-                        "-loglevel",
-                        "error",
-                        str(part),
-                    ],
-                    check=True,
-                )
-                part.replace(wav)
             rows[assignment[entry["utt_id"]]].append(
                 (entry["utt_id"], str(wav.resolve()), entry["label"])
             )

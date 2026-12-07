@@ -2,18 +2,25 @@
 
 from __future__ import annotations
 
+import io
 import json
 import logging
 import os
 import shutil
 import subprocess
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from importlib import resources
 from pathlib import Path, PurePosixPath
 from random import Random
 from typing import Iterator
 
 from espnet3.components.data.dataset_builder import DatasetBuilder
+from espnet3.utils.archive_utils import (
+    iter_archive_members,
+    list_archive_members,
+    pack_directory_to_tar,
+    read_archive_member,
+)
 from espnet3.utils.config_utils import load_config_with_defaults
 
 logger = logging.getLogger(__name__)
@@ -32,14 +39,14 @@ _EMOTION_MAP = {str(k): str(v) for k, v in _CFG["emotion_map"].items()}
 def iter_source_candidates(
     recipe_root: Path, source_dir: str | Path | None = None
 ) -> Iterator[Path]:
-    """Yield the directories that may hold the Emo-Emilia source, in order.
+    """Yield the directories that may hold the Emo-Emilia archive, in order.
 
     Args:
         recipe_root: Resolved recipe directory.
         source_dir: Explicit location, tried first when given.
 
     Yields:
-        Path: Candidate source roots, most specific first.
+        Path: Candidate directories for ``archive_name``.
     """
     if source_dir:
         yield Path(source_dir).expanduser()
@@ -49,63 +56,60 @@ def iter_source_candidates(
     yield recipe_root / _CFG["dataset_path"]
 
 
-def read_annotations(source_root: Path) -> list[dict[str, str]]:
-    """Read the JSONL annotation file of the release.
+def read_annotations(archive: Path) -> list[dict[str, str]]:
+    """Read the JSONL annotation file of the release from the archive.
 
     Args:
-        source_root: Directory holding the annotation file.
+        archive: Archive from :func:`resolve_source_archive`.
 
     Returns:
         list[dict[str, str]]: One dict per non-empty line.
     """
-    path = source_root / str(_CFG["annotation_file"])
-    with path.open("r", encoding="utf-8") as fh:
-        return [json.loads(line) for line in fh if line.strip()]
+    text = read_archive_member(archive, str(_CFG["annotation_file"])).decode("utf-8")
+    return [
+        json.loads(line) for line in io.StringIO(text, newline=None) if line.strip()
+    ]
 
 
-def _audio_path(source_root: Path, row: dict[str, str]) -> Path:
-    """Return the local audio file of one annotation row.
+def _audio_member(row: dict[str, str]) -> str:
+    """Return the archive member holding the audio of one annotation row.
 
     The ``wav`` field holds a path from the authors' layout
     (``./Emo-Emilia/wav/<index>.wav``); only its file name is used.
     """
     name = PurePosixPath(str(row["wav"])).name
-    return source_root / str(_CFG["audio_subdir"]) / name
+    return f"{_CFG['audio_subdir']}/{name}"
 
 
-def _is_complete(root: Path) -> bool:
-    """Return whether ``root`` holds the annotation file and every clip it lists."""
-    if not (root / str(_CFG["annotation_file"])).is_file():
-        return False
-    return all(_audio_path(root, row).is_file() for row in read_annotations(root))
-
-
-def resolve_source_root(
+def resolve_source_archive(
     recipe_root: Path, source_dir: str | Path | None = None
 ) -> Path:
-    """Return the first candidate holding the annotation file and all its audio.
+    """Return the first candidate directory's copy of the packed release.
 
     Args:
         recipe_root: Resolved recipe directory.
         source_dir: Explicit location, tried first when given.
 
     Returns:
-        Path: Source root holding ``Emo-Emilia-ALL.jsonl`` and ``wav/``.
+        Path: The tar holding ``Emo-Emilia-ALL.jsonl`` and ``wav/``
+        (``archive_name``).
 
     Raises:
-        FileNotFoundError: If no candidate is complete.
+        FileNotFoundError: If no candidate holds the archive.
     """
+    archive_name = str(_CFG["archive_name"])
     checked = []
     for candidate in iter_source_candidates(recipe_root, source_dir):
-        if _is_complete(candidate):
-            return candidate
-        checked.append(str(candidate))
+        archive = candidate / archive_name
+        if archive.is_file():
+            return archive
+        checked.append(str(archive))
     raise FileNotFoundError(
-        "Complete Emo-Emilia corpus not found. Checked:\n  "
+        "Emo-Emilia archive not found. Checked:\n  "
         + "\n  ".join(checked)
-        + f"\nSet ${_CFG['source_env_var']} to a directory holding "
-        f"`{_CFG['annotation_file']}` and `{_CFG['audio_subdir']}/`, or let "
-        "`prepare_source` download them from Hugging Face."
+        + f"\nSet ${_CFG['source_env_var']} to the directory holding "
+        f"{archive_name}, or let `prepare_source` download and pack the release "
+        "from Hugging Face."
     )
 
 
@@ -125,43 +129,56 @@ def resolve_data_root(recipe_root: Path) -> Path:
 
 
 def _download_source(destination: Path) -> None:
-    """Fetch the audio and the annotation file from Hugging Face.
+    """Fetch the release from Hugging Face and pack it into one tar.
 
-    The pinned revision is used. Files already present in ``destination``
-    are not fetched again, so an interrupted download resumes.
+    The files of the pinned revision are downloaded into a staging folder,
+    packed into ``archive_name`` (members named by their repository path) and
+    the staging folder is removed. An interrupted download resumes from the
+    staging folder.
 
     Args:
-        destination: Source root to download into.
+        destination: Directory to store the archive in.
     """
     from huggingface_hub import snapshot_download
 
-    destination.mkdir(parents=True, exist_ok=True)
-    logger.info("Downloading %s into %s", _CFG["hf_repo"], destination)
+    archive_name = str(_CFG["archive_name"])
+    staging = destination / f"{archive_name}.staging"
+    staging.mkdir(parents=True, exist_ok=True)
+    logger.info("Downloading %s into %s", _CFG["hf_repo"], staging)
     snapshot_download(
         str(_CFG["hf_repo"]),
         repo_type="dataset",
         revision=str(_CFG["hf_revision"]),
         allow_patterns=[str(p) for p in _CFG["allow_patterns"]],
-        local_dir=destination,
+        local_dir=staging,
     )
+    # `snapshot_download` keeps its bookkeeping in `.cache/`; it is not part of
+    # the release.
+    shutil.rmtree(staging / ".cache", ignore_errors=True)
+    names = pack_directory_to_tar(staging, destination / archive_name)
+    logger.info("Packed %d file(s) into %s", len(names), archive_name)
+    shutil.rmtree(staging)
 
 
-def read_entries(source_root: Path) -> list[dict[str, str]]:
+def read_entries(archive: Path) -> list[dict[str, str]]:
     """Collect the clips and their labels from the annotation file.
 
     Args:
-        source_root: Source root (see :func:`resolve_source_root`).
+        archive: Archive from :func:`resolve_source_archive`.
 
     Returns:
-        list[dict[str, str]]: Keys ``utt_id``, ``source`` and ``label``.
+        list[dict[str, str]]: Keys ``utt_id``, ``source`` (member name) and
+        ``label``.
 
     Raises:
         ValueError: If an emotion is not in ``emotion_map`` or an id repeats.
-        FileNotFoundError: If the annotation file lists no clip.
+        FileNotFoundError: If the annotation file lists no clip, or a listed
+            clip is not in the archive.
     """
     entries = []
     seen: set[str] = set()
-    for row in read_annotations(source_root):
+    members = set(list_archive_members(archive))
+    for row in read_annotations(archive):
         emotion = str(row["emotion"]).strip()
         if emotion not in _EMOTION_MAP:
             raise ValueError(
@@ -172,15 +189,18 @@ def read_entries(source_root: Path) -> list[dict[str, str]]:
         if utt_id in seen:
             raise ValueError(f"Duplicate utterance id: {utt_id}")
         seen.add(utt_id)
+        member = _audio_member(row)
+        if member not in members:
+            raise FileNotFoundError(f"{member} is not in {archive}")
         entries.append(
             {
                 "utt_id": utt_id,
-                "source": str(_audio_path(source_root, row)),
+                "source": member,
                 "label": _EMOTION_MAP[emotion],
             }
         )
     if not entries:
-        raise FileNotFoundError(f"No Emo-Emilia clip listed under {source_root}")
+        raise FileNotFoundError(f"No Emo-Emilia clip listed in {archive}")
     listed = [str(i) for i in _CFG["duplicate_ids"]]
     missing = [i for i in listed if i not in seen]
     if missing:
@@ -237,13 +257,14 @@ def assign_splits(entries: list[dict[str, str]]) -> dict[str, str]:
     return assignment
 
 
-def _convert(ffmpeg: str, source: str, wav: Path, sampling_rate: str) -> None:
-    """Write one clip as 16 kHz mono 16-bit PCM."""
+def _convert(ffmpeg: str, data: bytes, wav: Path, sampling_rate: str) -> None:
+    """Write one clip (its file content) as 16 kHz mono 16-bit PCM."""
     part = wav.with_suffix(wav.suffix + ".part")
     subprocess.run(
-        [ffmpeg, "-i", source, "-ac", "1", "-ar", sampling_rate]
+        [ffmpeg, "-i", "pipe:0", "-ac", "1", "-ar", sampling_rate]
         + ["-c:a", "pcm_s16le", "-f", "wav", "-y", "-hide_banner"]
         + ["-loglevel", "error", str(part)],
+        input=data,
         check=True,
     )
     part.replace(wav)
@@ -263,9 +284,9 @@ class EmoEmiliaBuilder(DatasetBuilder):
         source_dir: str | Path | None = None,
         **_kwargs,
     ) -> bool:
-        """Check whether a complete Emo-Emilia source is reachable."""
+        """Check whether the packed Emo-Emilia release is reachable."""
         try:
-            resolve_source_root(Path(recipe_dir).resolve(), source_dir)
+            resolve_source_archive(Path(recipe_dir).resolve(), source_dir)
         except FileNotFoundError:
             return False
         return True
@@ -276,7 +297,9 @@ class EmoEmiliaBuilder(DatasetBuilder):
         source_dir: str | Path | None = None,
         **_kwargs,
     ) -> None:
-        """Download the corpus unless it is already available.
+        """Download and pack the corpus unless the archive is already available.
+
+        The tar is not extracted; `build()` reads the clips from it.
 
         Args:
             recipe_dir: Recipe directory, used to resolve relative locations.
@@ -284,7 +307,7 @@ class EmoEmiliaBuilder(DatasetBuilder):
                 variable and the recipe-local download directory.
 
         Raises:
-            FileNotFoundError: If the source is still incomplete afterwards.
+            FileNotFoundError: If the archive is still missing afterwards.
         """
         recipe_root = Path(recipe_dir).resolve()
         if self.is_source_prepared(recipe_dir, source_dir):
@@ -293,7 +316,7 @@ class EmoEmiliaBuilder(DatasetBuilder):
 
         destination = next(iter_source_candidates(recipe_root, source_dir))
         _download_source(destination)
-        resolve_source_root(recipe_root, source_dir)
+        resolve_source_archive(recipe_root, source_dir)
 
     def is_built(self, recipe_dir: str | Path, **_kwargs) -> bool:
         """Check whether every split manifest already exists."""
@@ -323,7 +346,7 @@ class EmoEmiliaBuilder(DatasetBuilder):
             subprocess.CalledProcessError: If a conversion fails.
         """
         recipe_root = Path(recipe_dir).resolve()
-        source_root = resolve_source_root(recipe_root, source_dir)
+        archive = resolve_source_archive(recipe_root, source_dir)
         data_root = resolve_data_root(recipe_root)
 
         ffmpeg = shutil.which("ffmpeg")
@@ -336,17 +359,27 @@ class EmoEmiliaBuilder(DatasetBuilder):
         wav_dir.mkdir(parents=True, exist_ok=True)
         sampling_rate = str(_CFG["sampling_rate"])
 
-        entries = read_entries(source_root)
+        entries = read_entries(archive)
         assignment = assign_splits(entries)
 
-        todo = [
-            (e["source"], wav_dir / f"{e['utt_id']}.wav")
-            for e in entries
-            if not (wav_dir / f"{e['utt_id']}.wav").is_file()
-        ]
+        todo: dict[str, list[Path]] = {}
+        for e in entries:
+            wav = wav_dir / f"{e['utt_id']}.wav"
+            if not wav.is_file():
+                todo.setdefault(e["source"], []).append(wav)
         logger.info("Converting %d of %d clip(s)", len(todo), len(entries))
+        # At most two clips per worker wait in memory.
         with ThreadPoolExecutor(max_workers=int(num_workers)) as pool:
-            list(pool.map(lambda t: _convert(ffmpeg, t[0], t[1], sampling_rate), todo))
+            running: set = set()
+            for name, data in iter_archive_members(archive, todo):
+                if len(running) >= 2 * int(num_workers):
+                    done, running = wait(running, return_when=FIRST_COMPLETED)
+                    for future in done:
+                        future.result()
+                for wav in todo[name]:
+                    running.add(pool.submit(_convert, ffmpeg, data, wav, sampling_rate))
+            for future in running:
+                future.result()
 
         rows: dict[str, list[tuple[str, str, str]]] = {
             split: [] for split in _CFG["manifest_paths"]

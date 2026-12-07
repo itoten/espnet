@@ -55,7 +55,7 @@ label and words. All settings are in `dataset/config.yaml`, together with
 Two environment variables control where the data lives. Both are optional and
 default to `download/` and `data/` under the recipe.
 
-- `BEAT` — the Hugging Face snapshot (or its `beat_english_v0.2.1/beat_english_v0.2.1` folder), or where to download it to
+- `BEAT` — the directory holding `beat_001.tar` (the downloaded files packed into one tar), or where to download and pack them to
 - `BEAT_OUTPUT` — where the segments and manifests are written
 
 ## Download
@@ -63,7 +63,12 @@ default to `download/` and `data/` under the recipe.
 `prepare_source` downloads the `.wav`, `.TextGrid` and `.csv` files of the
 Hugging Face dataset `haiyangliu0/BEAT` at a pinned revision, with no login
 (about 9 GB: audio 8.75 GB, alignments 0.2 GB). The motion capture (about 60 GB) and the facial
-blendshapes (about 15 GB) are not downloaded.
+blendshapes (about 15 GB) are not downloaded. The files are downloaded into a
+staging folder; since they are about 5,800 single files, they are then packed
+into one uncompressed tar, `beat_001.tar`, with members named by their
+repository path (`beat_english_v0.2.1/beat_english_v0.2.1/<speaker id>/<stem>.<ext>`),
+and the staging folder is removed. `create_dataset` reads the files from the
+tar without extracting it.
 
 ## The data
 

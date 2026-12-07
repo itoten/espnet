@@ -3,17 +3,24 @@
 from __future__ import annotations
 
 import csv
+import io
 import logging
 import os
 import shutil
 import subprocess
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from importlib import resources
 from pathlib import Path
 from typing import Iterator
 
 from espnet3.components.data.dataset_builder import DatasetBuilder
+from espnet3.utils.archive_utils import (
+    iter_archive_members,
+    list_archive_members,
+    pack_directory_to_tar,
+    read_archive_member,
+)
 from espnet3.utils.config_utils import load_config_with_defaults
 
 logger = logging.getLogger(__name__)
@@ -34,14 +41,14 @@ _SPLIT_FILES = {str(k): str(v) for k, v in _CFG["split_files"].items()}
 def iter_source_candidates(
     recipe_root: Path, source_dir: str | Path | None = None
 ) -> Iterator[Path]:
-    """Yield the directories that may hold the Dialogs source, in order.
+    """Yield the directories that may hold the Dialogs archive, in order.
 
     Args:
         recipe_root: Resolved recipe directory.
         source_dir: Explicit location, tried first when given.
 
     Yields:
-        Path: Candidate source roots, most specific first.
+        Path: Candidate directories for ``archive_name``.
     """
     if source_dir:
         yield Path(source_dir).expanduser()
@@ -51,14 +58,15 @@ def iter_source_candidates(
     yield recipe_root / _CFG["dataset_path"]
 
 
-def read_split_file(path: Path) -> list[dict[str, str]]:
-    """Read one pipe-delimited split file of the release.
+def read_split_file(archive: Path, name: str) -> list[dict[str, str]]:
+    """Read one pipe-delimited split file of the release from the archive.
 
     Quotes are not special in these files (transcripts may contain them), so
     each line is split on ``|`` only.
 
     Args:
-        path: ``train.csv``, ``val.csv`` or ``test.csv``.
+        archive: Archive from :func:`resolve_source_archive`.
+        name: ``train.csv``, ``val.csv`` or ``test.csv``.
 
     Returns:
         list[dict[str, str]]: One dict per row, keyed by the header.
@@ -66,62 +74,46 @@ def read_split_file(path: Path) -> list[dict[str, str]]:
     Raises:
         ValueError: If a row does not have as many fields as the header.
     """
-    with path.open("r", encoding="utf-8", newline="") as fh:
-        reader = csv.DictReader(fh, delimiter="|", quoting=csv.QUOTE_NONE)
-        rows = list(reader)
+    text = read_archive_member(archive, name).decode("utf-8")
+    reader = csv.DictReader(
+        io.StringIO(text, newline=""), delimiter="|", quoting=csv.QUOTE_NONE
+    )
+    rows = list(reader)
     for row in rows:
         if None in row or any(value is None for value in row.values()):
-            raise ValueError(f"Malformed row in {path}: {row}")
+            raise ValueError(f"Malformed row in {name}: {row}")
     return rows
 
 
-def count_missing_audio(root: Path) -> int:
-    """Count the utterances of the split files whose wav is not under ``root``."""
-    return sum(
-        not (root / row["audio_path"]).is_file()
-        for name in _SPLIT_FILES.values()
-        for row in read_split_file(root / name)
-    )
-
-
-def _is_complete(root: Path) -> bool:
-    """Return whether ``root`` holds the split files and all the release's audio.
-
-    The release lacks the audio of ``missing_audio_expected`` utterances, so
-    the source counts as complete when exactly that many (or none) are
-    missing.
-    """
-    if not all((root / name).is_file() for name in _SPLIT_FILES.values()):
-        return False
-    return count_missing_audio(root) in (0, int(_CFG["missing_audio_expected"]))
-
-
-def resolve_source_root(
+def resolve_source_archive(
     recipe_root: Path, source_dir: str | Path | None = None
 ) -> Path:
-    """Return the first candidate holding the split files and all their audio.
+    """Return the first candidate directory's copy of the packed release.
 
     Args:
         recipe_root: Resolved recipe directory.
         source_dir: Explicit location, tried first when given.
 
     Returns:
-        Path: Source root holding ``{train,val,test}.csv`` and ``wavs/``.
+        Path: The tar holding ``{train,val,test}.csv`` and ``wavs/``
+        (``archive_name``).
 
     Raises:
-        FileNotFoundError: If no candidate is complete.
+        FileNotFoundError: If no candidate holds the archive.
     """
+    archive_name = str(_CFG["archive_name"])
     checked = []
     for candidate in iter_source_candidates(recipe_root, source_dir):
-        if _is_complete(candidate):
-            return candidate
-        checked.append(str(candidate))
+        archive = candidate / archive_name
+        if archive.is_file():
+            return archive
+        checked.append(str(archive))
     raise FileNotFoundError(
-        "Complete Dialogs corpus not found. Checked:\n  "
+        "Dialogs archive not found. Checked:\n  "
         + "\n  ".join(checked)
-        + f"\nSet ${_CFG['source_env_var']} to a directory holding "
-        "`train.csv`, `val.csv`, `test.csv` and `wavs/`, or let "
-        "`prepare_source` download them from Hugging Face."
+        + f"\nSet ${_CFG['source_env_var']} to the directory holding "
+        f"{archive_name}, or let `prepare_source` download and pack the release "
+        "from Hugging Face."
     )
 
 
@@ -141,41 +133,70 @@ def resolve_data_root(recipe_root: Path) -> Path:
 
 
 def _download_source(destination: Path) -> None:
-    """Fetch the audio and split files from Hugging Face at the pinned revision.
+    """Fetch the release from Hugging Face and pack it into one tar.
 
-    Files already present in ``destination`` are not fetched again, so an
-    interrupted download resumes.
+    The audio and split files of the pinned revision are downloaded into a
+    staging folder, packed into ``archive_name`` (members named by their
+    repository path) and the staging folder is removed. An interrupted
+    download resumes from the staging folder.
 
     Args:
-        destination: Source root to download into.
+        destination: Directory to store the archive in.
     """
     from huggingface_hub import snapshot_download
 
-    destination.mkdir(parents=True, exist_ok=True)
-    logger.info("Downloading %s into %s", _CFG["hf_repo"], destination)
+    archive_name = str(_CFG["archive_name"])
+    staging = destination / f"{archive_name}.staging"
+    staging.mkdir(parents=True, exist_ok=True)
+    logger.info("Downloading %s into %s", _CFG["hf_repo"], staging)
     snapshot_download(
         str(_CFG["hf_repo"]),
         repo_type="dataset",
         revision=str(_CFG["hf_revision"]),
         allow_patterns=[str(p) for p in _CFG["allow_patterns"]],
-        local_dir=destination,
+        local_dir=staging,
     )
+    # `snapshot_download` keeps its bookkeeping in `.cache/`; it is not part of
+    # the release.
+    shutil.rmtree(staging / ".cache", ignore_errors=True)
+    names = pack_directory_to_tar(staging, destination / archive_name)
+    logger.info("Packed %d file(s) into %s", len(names), archive_name)
+    shutil.rmtree(staging)
 
 
-def read_entries(source_root: Path) -> dict[str, list[dict[str, str]]]:
+def read_entries(archive: Path) -> dict[str, list[dict[str, str]]]:
     """Collect the emotion-labelled utterances of each published split.
 
     Args:
-        source_root: Source root (see :func:`resolve_source_root`).
+        archive: Archive from :func:`resolve_source_archive`.
 
     Returns:
         dict[str, list[dict[str, str]]]: Split name to rows with keys
-        ``utt_id``, ``source`` and ``label``.
+        ``utt_id``, ``source`` (member name) and ``label``.
 
     Raises:
+        FileNotFoundError: If a split file is missing, or the number of
+            utterances without audio is neither 0 nor
+            ``missing_audio_expected`` (a partial download).
         ValueError: If a label is neither in ``emotion_map`` nor in
             ``drop_emotions``, or an utterance id repeats.
     """
+    members = set(list_archive_members(archive))
+    absent = [name for name in _SPLIT_FILES.values() if name not in members]
+    if absent:
+        raise FileNotFoundError(f"{absent} not in {archive}")
+    split_rows = {
+        split: read_split_file(archive, name) for split, name in _SPLIT_FILES.items()
+    }
+    missing_audio = sum(
+        row["audio_path"] not in members for rows in split_rows.values() for row in rows
+    )
+    if missing_audio not in (0, int(_CFG["missing_audio_expected"])):
+        raise FileNotFoundError(
+            f"{missing_audio} utterance(s) of the split files have no audio in "
+            f"{archive}; the release lacks "
+            f"{_CFG['missing_audio_expected']}, so it is incomplete."
+        )
     entries: dict[str, list[dict[str, str]]] = {}
     dropped: Counter[str] = Counter()
     no_audio: Counter[str] = Counter()
@@ -183,10 +204,10 @@ def read_entries(source_root: Path) -> dict[str, list[dict[str, str]]]:
     excluded = (
         {str(i) for i in _CFG["duplicate_ids"]} if _CFG["exclude_duplicates"] else set()
     )
-    for split, name in _SPLIT_FILES.items():
+    for split, rows in split_rows.items():
         entries[split] = []
-        for row in read_split_file(source_root / name):
-            if not (source_root / row["audio_path"]).is_file():
+        for row in rows:
+            if row["audio_path"] not in members:
                 no_audio[split] += 1
                 continue
             emotion = row["emotion"].strip()
@@ -208,27 +229,30 @@ def read_entries(source_root: Path) -> dict[str, list[dict[str, str]]]:
             entries[split].append(
                 {
                     "utt_id": utt_id,
-                    "source": str(source_root / row["audio_path"]),
+                    "source": row["audio_path"],
                     "label": _EMOTION_MAP[emotion],
                 }
             )
     for key, count in sorted(dropped.items()):
         logger.info("Dropped %d utterance(s) with label %s", count, key)
     for split, count in sorted(no_audio.items()):
-        logger.warning("Skipped %d %s utterance(s) without audio in the release", count, split)
+        logger.warning(
+            "Skipped %d %s utterance(s) without audio in the release", count, split
+        )
     missing = [str(i) for i in _CFG["duplicate_ids"] if str(i) not in seen]
     if missing:
         raise ValueError(f"`duplicate_ids` not found: {missing}")
     return entries
 
 
-def _convert(ffmpeg: str, source: str, wav: Path, sampling_rate: str) -> None:
-    """Write one recording as 16 kHz mono 16-bit PCM."""
+def _convert(ffmpeg: str, data: bytes, wav: Path, sampling_rate: str) -> None:
+    """Write one recording (its file content) as 16 kHz mono 16-bit PCM."""
     part = wav.with_suffix(wav.suffix + ".part")
     subprocess.run(
-        [ffmpeg, "-i", source, "-ac", "1", "-ar", sampling_rate]
+        [ffmpeg, "-i", "pipe:0", "-ac", "1", "-ar", sampling_rate]
         + ["-c:a", "pcm_s16le", "-f", "wav", "-y", "-hide_banner"]
         + ["-loglevel", "error", str(part)],
+        input=data,
         check=True,
     )
     part.replace(wav)
@@ -249,9 +273,9 @@ class DialogsRuBuilder(DatasetBuilder):
         source_dir: str | Path | None = None,
         **_kwargs,
     ) -> bool:
-        """Check whether a complete Dialogs source is reachable."""
+        """Check whether the packed Dialogs release is reachable."""
         try:
-            resolve_source_root(Path(recipe_dir).resolve(), source_dir)
+            resolve_source_archive(Path(recipe_dir).resolve(), source_dir)
         except FileNotFoundError:
             return False
         return True
@@ -262,7 +286,9 @@ class DialogsRuBuilder(DatasetBuilder):
         source_dir: str | Path | None = None,
         **_kwargs,
     ) -> None:
-        """Download the corpus unless it is already available.
+        """Download and pack the corpus unless the archive is already available.
+
+        The tar is not extracted; `build()` reads the recordings from it.
 
         Args:
             recipe_dir: Recipe directory, used to resolve relative locations.
@@ -270,7 +296,7 @@ class DialogsRuBuilder(DatasetBuilder):
                 variable and the recipe-local download directory.
 
         Raises:
-            FileNotFoundError: If the source is still incomplete afterwards.
+            FileNotFoundError: If the archive is still missing afterwards.
         """
         recipe_root = Path(recipe_dir).resolve()
         if self.is_source_prepared(recipe_dir, source_dir):
@@ -279,7 +305,7 @@ class DialogsRuBuilder(DatasetBuilder):
 
         destination = next(iter_source_candidates(recipe_root, source_dir))
         _download_source(destination)
-        resolve_source_root(recipe_root, source_dir)
+        resolve_source_archive(recipe_root, source_dir)
 
     def is_built(self, recipe_dir: str | Path, **_kwargs) -> bool:
         """Check whether every split manifest already exists."""
@@ -309,7 +335,7 @@ class DialogsRuBuilder(DatasetBuilder):
             subprocess.CalledProcessError: If a conversion fails.
         """
         recipe_root = Path(recipe_dir).resolve()
-        source_root = resolve_source_root(recipe_root, source_dir)
+        archive = resolve_source_archive(recipe_root, source_dir)
         data_root = resolve_data_root(recipe_root)
 
         ffmpeg = shutil.which("ffmpeg")
@@ -322,21 +348,34 @@ class DialogsRuBuilder(DatasetBuilder):
         wav_dir.mkdir(parents=True, exist_ok=True)
         sampling_rate = str(_CFG["sampling_rate"])
 
-        entries = read_entries(source_root)
+        entries = read_entries(archive)
         everything = [e for split_entries in entries.values() for e in split_entries]
-        todo = [
-            (e["source"], wav_dir / f"{e['utt_id']}.wav")
-            for e in everything
-            if not (wav_dir / f"{e['utt_id']}.wav").is_file()
-        ]
+        todo: dict[str, list[Path]] = {}
+        for e in everything:
+            wav = wav_dir / f"{e['utt_id']}.wav"
+            if not wav.is_file():
+                todo.setdefault(e["source"], []).append(wav)
         logger.info("Converting %d of %d recording(s)", len(todo), len(everything))
+        # At most two recordings per worker wait in memory.
         with ThreadPoolExecutor(max_workers=int(num_workers)) as pool:
-            list(pool.map(lambda t: _convert(ffmpeg, t[0], t[1], sampling_rate), todo))
+            running: set = set()
+            for name, data in iter_archive_members(archive, todo):
+                if len(running) >= 2 * int(num_workers):
+                    done, running = wait(running, return_when=FIRST_COMPLETED)
+                    for future in done:
+                        future.result()
+                for wav in todo[name]:
+                    running.add(pool.submit(_convert, ffmpeg, data, wav, sampling_rate))
+            for future in running:
+                future.result()
 
         for split, relpath in _CFG["manifest_paths"].items():
             rows = [
-                (e["utt_id"], str((wav_dir / f"{e['utt_id']}.wav").resolve()),
-                 e["label"])
+                (
+                    e["utt_id"],
+                    str((wav_dir / f"{e['utt_id']}.wav").resolve()),
+                    e["label"],
+                )
                 for e in entries[split]
             ]
             manifest = data_root / str(relpath)

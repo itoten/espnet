@@ -86,13 +86,15 @@ so `create_dataset` resamples them to 16 kHz with ffmpeg.
 Two environment variables control where the data lives. Both are optional and
 default to `download/` and `data/` under the recipe.
 
-- `MESS` — the extracted WAV files, or where to download them to
+- `MESS` — the directory holding `MESS compressed.zip` (kept as downloaded, not extracted), or where to download it to
 - `MESS_OUTPUT` — where the resampled audio and manifests are written
 
 ## Download
 
-`prepare_source` downloads `MESS compressed.zip` (192 MB) from
-[Zenodo](https://zenodo.org/records/3813437). The corpus is CC BY 4.0.
+`prepare_source` downloads `MESS compressed.zip` (192 MB, md5 checked) from
+[Zenodo](https://zenodo.org/records/3813437) and keeps it as it is;
+`create_dataset` reads the WAV files straight from the zip. The corpus is
+CC BY 4.0.
 
 ## Splits
 

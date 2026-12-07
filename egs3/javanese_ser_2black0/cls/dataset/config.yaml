@@ -1,7 +1,10 @@
 builder:
   # Source layout ---------------------------------------------------------
   # `<actor>-<sentence>-<emotion>_<repetition>.wav`, 10 actors x 4 sentences x
-  # 6 emotions x 7 repetitions; some archives wrap the files in a folder.
+  # 6 emotions x 7 repetitions; some archives wrap the files in a folder. The
+  # zips are kept as published and read without extracting them. Point
+  # `JAVANESE_SER_2BLACK0` at the directory holding all of `archives`, or let
+  # the recipe download them into `<recipe_dir>/download`.
   source_env_var: JAVANESE_SER_2BLACK0
   dataset_path: download
 
@@ -20,9 +23,8 @@ builder:
     dataset-person-08.zip: e05f9bc7452d4f61d0c4e5e5994e05507589e3102ead18254b6b226e07e0a175
     dataset-person-09.zip: 17d024518e5e26855fddc76cb226f92ce1236a642f1145e6264d51dc3eb7fa91
     dataset-person-10.zip: d9b21905fec8ad2aef973ce61a8f88a38861c102c852482681992a71308f2233
-  # Fewer files means an interrupted extraction.
+  # Fewer files means a damaged download.
   expected_files: 1680
-  remove_archive: true
 
   # Labels ----------------------------------------------------------------
   # The emotion code in the file name to manifest label.

@@ -1,18 +1,23 @@
 builder:
   # Source layout ---------------------------------------------------------
   # `telugu/<emotion>/S45_SRI_C01_G1_D02_SPKF23_V1_SA5_MMM.wav`; the speaker is
-  # the `SPK[MF]<nn>` field. Two files are empty (0 bytes) and are skipped.
+  # the `SPK[MF]<nn>` field. Two files are empty (0 bytes) and are skipped. The
+  # Kaggle zip is kept as it is and read without extracting it. Point
+  # `TELUGU_EMOTION_KAGGLE` at the directory holding `archive_name`, or let the
+  # recipe download it into `<recipe_dir>/download`.
   source_env_var: TELUGU_EMOTION_KAGGLE
   dataset_path: download
 
   # Source ----------------------------------------------------------------
   # Kaggle (free account). `prepare_source` fetches it with the Kaggle CLI,
   # which needs an API token (~/.kaggle/access_token or $KAGGLE_API_TOKEN),
-  # as jlcorpus/cls does.
+  # as jlcorpus/cls does. The CLI names the zip `archive_name`; a zip fetched by
+  # hand from the web page also works once renamed to it. Kaggle publishes no
+  # checksum.
   kaggle_url: https://www.kaggle.com/datasets/jettysowmith/telugu-emotion-speech
   kaggle_dataset: jettysowmith/telugu-emotion-speech
-  remove_archive: true
-  # Fewer files means an incomplete extraction.
+  archive_name: telugu-emotion-speech.zip
+  # Fewer files means a damaged download.
   expected_files: 456
 
   # Labels ----------------------------------------------------------------

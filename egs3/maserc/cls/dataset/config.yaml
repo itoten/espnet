@@ -1,7 +1,11 @@
 builder:
   # Source layout ---------------------------------------------------------
+  # The published zip is kept as it is and read without extracting it. Its
+  # recordings are
   # `Entire Marathi Dataset Corpus/<series> <number>[ name]-<Emotion>-<take>.wav`,
-  # one sentence per file. The emotion is the word in the file name.
+  # one sentence per file. The emotion is the word in the file name. Point
+  # `MASERC` at the directory holding `archive_name`, or let the recipe
+  # download it into `<recipe_dir>/download`.
   source_env_var: MASERC
   dataset_path: download
 
@@ -10,12 +14,11 @@ builder:
   archive_url: https://data.mendeley.com/public-files/datasets/b9jrrpdxgb/files/6d735e4b-cec4-42cc-a465-e4c80e87b401/file_downloaded
   archive_name: maserc.zip
   archive_sha256: 48cbb1cf540078de76685c5e3ea7e4cad43d1f9181727ef7dfcfe7d99a10e264
-  # Fewer files means an interrupted extraction.
   # Byte-identical recordings with one label are kept once when true; false keeps
   # every copy (the count check is then skipped). Label-conflicting copies are always dropped.
   exclude_duplicates: true
+  # Fewer wav files means a damaged download.
   expected_files: 808
-  remove_archive: true
 
   # Labels ----------------------------------------------------------------
   # The (lower-cased) emotion word in the file name to manifest label. The

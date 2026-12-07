@@ -15,6 +15,11 @@ from pathlib import Path
 from typing import Iterator
 
 from espnet3.components.data.dataset_builder import DatasetBuilder
+from espnet3.utils.archive_utils import (
+    iter_archive_members,
+    list_archive_members,
+    pack_directory_to_tar,
+)
 from espnet3.utils.config_utils import load_config_with_defaults
 
 logger = logging.getLogger(__name__)
@@ -59,14 +64,13 @@ class Segment:
     words: tuple[str, ...]
 
 
-_KEY_VALUE_RE = re.compile(r'^\s*(\w+)\s*=\s*(.*?)\s*$')
+_KEY_VALUE_RE = re.compile(r"^\s*(\w+)\s*=\s*(.*?)\s*$")
 _INTERVAL_HEAD_RE = re.compile(r"^\s*intervals\s*\[\d+\]\s*:?\s*$")
 _ITEM_HEAD_RE = re.compile(r"^\s*item\s*\[\d+\]\s*:?\s*$")
 
 
-def _read_text(path: Path) -> str:
-    """Read a TextGrid as text; Praat writes UTF-8 or UTF-16 (with BOM)."""
-    raw = path.read_bytes()
+def _read_text(raw: bytes) -> str:
+    """Decode a TextGrid; Praat writes UTF-8 or UTF-16 (with BOM)."""
     if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
         return raw.decode("utf-16")
     return raw.decode("utf-8-sig", errors="replace")
@@ -141,17 +145,13 @@ def parse_textgrid(text: str) -> dict[str, list[Interval]]:
     return tiers
 
 
-def _split_long(
-    words: list[Interval], max_segment: float
-) -> list[list[Interval]]:
+def _split_long(words: list[Interval], max_segment: float) -> list[list[Interval]]:
     """Split a run of words at its longest internal pause until each fits."""
     if len(words) < 2 or words[-1].xmax - words[0].xmin <= max_segment:
         return [words]
     gaps = [words[i + 1].xmin - words[i].xmax for i in range(len(words) - 1)]
     cut = max(range(len(gaps)), key=lambda i: (gaps[i], -i)) + 1
-    return _split_long(words[:cut], max_segment) + _split_long(
-        words[cut:], max_segment
-    )
+    return _split_long(words[:cut], max_segment) + _split_long(words[cut:], max_segment)
 
 
 def segment_words(
@@ -236,14 +236,14 @@ def segment_words(
 def iter_source_candidates(
     recipe_root: Path, source_dir: str | Path | None = None
 ) -> Iterator[Path]:
-    """Yield the directories that may hold the BEAT snapshot, in order.
+    """Yield the directories that may hold the BEAT archive, in order.
 
     Args:
         recipe_root: Resolved recipe directory.
         source_dir: Explicit location, tried first when given.
 
     Yields:
-        Path: Candidate source roots, most specific first.
+        Path: Candidate directories for ``archive_name``.
     """
     if source_dir:
         yield Path(source_dir).expanduser()
@@ -253,82 +253,81 @@ def iter_source_candidates(
     yield recipe_root / _CFG["dataset_path"]
 
 
-def _release_dir(candidate: Path) -> Path:
-    """Return the folder holding the per-speaker folders under ``candidate``."""
-    inner = candidate / str(_CFG["release_subdir"])
-    return inner if inner.is_dir() else candidate
-
-
-def find_recordings(release_dir: Path) -> tuple[list[dict[str, str]], Counter]:
+def find_recordings(members: list[str]) -> tuple[list[dict[str, str]], Counter]:
     """List the recordings that have a wav, a TextGrid and a csv file.
 
     Args:
-        release_dir: Folder holding ``<speaker id>/<stem>.*``.
+        members: Member names of the archive; the recordings are the
+            ``<release_subdir>/<speaker id>/<stem>.*`` files.
 
     Returns:
         tuple[list[dict[str, str]], Counter]: One dict per complete recording
-        (keys ``stem``, ``speaker``, ``type``, ``dir``), sorted by stem, and
-        counts of skipped files by reason.
+        (keys ``stem``, ``speaker``, ``type`` and ``member``, the member name
+        without its extension), sorted by stem, and counts of skipped files by
+        reason.
     """
+    prefix = f"{_CFG['release_subdir']}/"
+    folders: dict[str, set[str]] = {}
+    for name in members:
+        parts = name[len(prefix) :].split("/") if name.startswith(prefix) else []
+        if len(parts) == 2:
+            folders.setdefault(parts[0], set()).add(parts[1])
     recordings = []
     skipped: Counter[str] = Counter()
-    if not release_dir.is_dir():
-        return recordings, skipped
-    for folder in sorted(p for p in release_dir.iterdir() if p.is_dir()):
-        for wav in sorted(folder.glob("*.wav")):
-            fields = _STEM_RE.match(wav.stem)
+    for folder in sorted(folders):
+        files = folders[folder]
+        for wav in sorted(f for f in files if f.endswith(".wav")):
+            stem = wav[: -len(".wav")]
+            fields = _STEM_RE.match(stem)
             if fields is None:
                 skipped["unexpected file name"] += 1
                 continue
-            if fields["speaker"] != folder.name:
+            if fields["speaker"] != folder:
                 skipped["in another speaker's folder"] += 1
                 continue
-            if not all(
-                wav.with_suffix(ext).is_file() for ext in (".TextGrid", ".csv")
-            ):
+            if not all(f"{stem}{ext}" in files for ext in (".TextGrid", ".csv")):
                 skipped["no TextGrid or csv"] += 1
                 continue
             recordings.append(
                 {
-                    "stem": wav.stem,
+                    "stem": stem,
                     "speaker": fields["speaker"],
                     "type": fields["type"],
-                    "dir": str(folder),
+                    "member": f"{prefix}{folder}/{stem}",
                 }
             )
     recordings.sort(key=lambda r: r["stem"])
     return recordings, skipped
 
 
-def resolve_source_root(
+def resolve_source_archive(
     recipe_root: Path, source_dir: str | Path | None = None
 ) -> Path:
-    """Return the first candidate with every expected recording complete.
+    """Return the first candidate directory's copy of the packed release.
 
     Args:
         recipe_root: Resolved recipe directory.
         source_dir: Explicit location, tried first when given.
 
     Returns:
-        Path: The folder holding the per-speaker folders.
+        Path: The tar holding the release (``archive_name``).
 
     Raises:
-        FileNotFoundError: If no candidate is complete.
+        FileNotFoundError: If no candidate holds the archive.
     """
+    archive_name = str(_CFG["archive_name"])
     checked = []
-    expected = int(_CFG["expected_recordings"])
     for candidate in iter_source_candidates(recipe_root, source_dir):
-        release_dir = _release_dir(candidate)
-        found = len(find_recordings(release_dir)[0])
-        if found >= expected:
-            return release_dir
-        checked.append(f"{release_dir} ({found} of {expected} recordings)")
+        archive = candidate / archive_name
+        if archive.is_file():
+            return archive
+        checked.append(str(archive))
     raise FileNotFoundError(
-        "Complete BEAT source not found. Checked:\n  "
+        "BEAT archive not found. Checked:\n  "
         + "\n  ".join(checked)
-        + f"\nSet ${_CFG['source_env_var']} to the Hugging Face snapshot "
-        f"(or its `{_CFG['release_subdir']}` folder), or let `prepare_source` "
-        "download it."
+        + f"\nSet ${_CFG['source_env_var']} to the directory holding "
+        f"{archive_name}, or let `prepare_source` download and pack the release "
+        "from Hugging Face."
     )
 
 
@@ -347,8 +346,12 @@ def resolve_data_root(recipe_root: Path) -> Path:
     return recipe_root / _CFG["data_path"]
 
 
-def read_label(csv_path: Path) -> str:
+def read_label(data: bytes, name: str) -> str:
     """Return the recording's label from its ``.csv`` (first field).
+
+    Args:
+        data: Content of the ``.csv`` file.
+        name: Its member name, for error messages.
 
     Raises:
         ValueError: If the file is empty, holds different labels, or the label
@@ -356,25 +359,30 @@ def read_label(csv_path: Path) -> str:
     """
     labels = {
         line.split(",", 1)[0].strip()
-        for line in csv_path.read_text(encoding="utf-8").splitlines()
+        for line in data.decode("utf-8").splitlines()
         if line.strip()
     }
     if len(labels) != 1:
-        raise ValueError(f"Expected one label in {csv_path}, found {sorted(labels)}")
+        raise ValueError(f"Expected one label in {name}, found {sorted(labels)}")
     label = labels.pop()
     if label not in _EMOTION_MAP:
         raise ValueError(
-            f"Unknown label {label!r} in {csv_path}. Known: {sorted(_EMOTION_MAP)}"
+            f"Unknown label {label!r} in {name}. Known: {sorted(_EMOTION_MAP)}"
         )
     return _EMOTION_MAP[label]
 
 
-def segment_recording(textgrid_path: Path) -> tuple[list[Segment], int]:
-    """Cut one recording into segments with the settings of ``config.yaml``."""
-    tiers = parse_textgrid(_read_text(textgrid_path))
+def segment_recording(data: bytes, name: str) -> tuple[list[Segment], int]:
+    """Cut one recording into segments with the settings of ``config.yaml``.
+
+    Args:
+        data: Content of the recording's ``.TextGrid`` file.
+        name: Its member name, for error messages.
+    """
+    tiers = parse_textgrid(_read_text(data))
     tier = str(_CFG["textgrid_tier"])
     if tier not in tiers:
-        raise ValueError(f"No tier {tier!r} in {textgrid_path}: {sorted(tiers)}")
+        raise ValueError(f"No tier {tier!r} in {name}: {sorted(tiers)}")
     return segment_words(
         tiers[tier],
         silence_labels={str(s) for s in _CFG["silence_labels"]},
@@ -386,16 +394,34 @@ def segment_recording(textgrid_path: Path) -> tuple[list[Segment], int]:
 
 
 def _cut(
-    ffmpeg: str, source: Path, start: float, end: float, wav: Path, rate: str
+    ffmpeg: str, data: bytes, start: float, end: float, wav: Path, rate: str
 ) -> None:
-    """Write ``source[start:end]`` as 16 kHz mono 16-bit PCM."""
+    """Write ``[start, end]`` of a recording (its file content) as 16 kHz PCM."""
     part = wav.with_suffix(wav.suffix + ".part")
     subprocess.run(
         [
-            ffmpeg, "-ss", f"{start:.3f}", "-t", f"{end - start:.3f}",
-            "-i", str(source), "-ac", "1", "-ar", rate, "-c:a", "pcm_s16le",
-            "-f", "wav", "-y", "-hide_banner", "-loglevel", "error", str(part),
+            ffmpeg,
+            "-ss",
+            f"{start:.3f}",
+            "-t",
+            f"{end - start:.3f}",
+            "-i",
+            "pipe:0",
+            "-ac",
+            "1",
+            "-ar",
+            rate,
+            "-c:a",
+            "pcm_s16le",
+            "-f",
+            "wav",
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            str(part),
         ],
+        input=data,
         check=True,
     )
     part.replace(wav)
@@ -405,11 +431,11 @@ class BeatBuilder(DatasetBuilder):
     """Prepare BEAT for the classification recipe.
 
     `prepare_source` downloads the audio, the TextGrid alignments and the
-    per-recording label files from Hugging Face at a pinned revision.
-    `build()` cuts every recording into segments along its word alignment
-    (see :func:`segment_words`), writes each as 16 kHz mono 16-bit PCM and
-    writes one manifest per split by speaker id. Each segment inherits its
-    recording's label.
+    per-recording label files from Hugging Face at a pinned revision and packs
+    them into one tar. `build()` reads them from the tar, cuts every recording
+    into segments along its word alignment (see :func:`segment_words`), writes
+    each as 16 kHz mono 16-bit PCM and writes one manifest per split by speaker
+    id. Each segment inherits its recording's label.
     """
 
     def is_source_prepared(
@@ -418,9 +444,9 @@ class BeatBuilder(DatasetBuilder):
         source_dir: str | Path | None = None,
         **_kwargs,
     ) -> bool:
-        """Check whether a complete BEAT source is reachable."""
+        """Check whether the packed BEAT release is reachable."""
         try:
-            resolve_source_root(Path(recipe_dir).resolve(), source_dir)
+            resolve_source_archive(Path(recipe_dir).resolve(), source_dir)
         except FileNotFoundError:
             return False
         return True
@@ -431,7 +457,12 @@ class BeatBuilder(DatasetBuilder):
         source_dir: str | Path | None = None,
         **_kwargs,
     ) -> None:
-        """Download the wav, TextGrid and csv files unless already available.
+        """Download and pack the wav, TextGrid and csv files unless available.
+
+        The files are downloaded into a staging folder, packed into
+        ``archive_name`` (members named by their repository path) and the
+        staging folder is removed; an interrupted download resumes from it.
+        The tar is not extracted; `build()` reads the files from it.
 
         Args:
             recipe_dir: Recipe directory, used to resolve relative locations.
@@ -439,7 +470,7 @@ class BeatBuilder(DatasetBuilder):
                 variable and the recipe-local download directory.
 
         Raises:
-            FileNotFoundError: If the source is still incomplete afterwards.
+            FileNotFoundError: If the archive is still missing afterwards.
         """
         recipe_root = Path(recipe_dir).resolve()
         if self.is_source_prepared(recipe_dir, source_dir):
@@ -449,16 +480,24 @@ class BeatBuilder(DatasetBuilder):
         from huggingface_hub import snapshot_download
 
         destination = next(iter_source_candidates(recipe_root, source_dir))
-        destination.mkdir(parents=True, exist_ok=True)
-        logger.info("Downloading %s to %s", _CFG["hf_repo"], destination)
+        archive_name = str(_CFG["archive_name"])
+        staging = destination / f"{archive_name}.staging"
+        staging.mkdir(parents=True, exist_ok=True)
+        logger.info("Downloading %s to %s", _CFG["hf_repo"], staging)
         snapshot_download(
             repo_id=str(_CFG["hf_repo"]),
             repo_type="dataset",
             revision=str(_CFG["hf_revision"]),
             allow_patterns=[str(p) for p in _CFG["allow_patterns"]],
-            local_dir=str(destination),
+            local_dir=str(staging),
         )
-        resolve_source_root(recipe_root, source_dir)
+        # `snapshot_download` keeps its bookkeeping in `.cache/`; it is not part
+        # of the release.
+        shutil.rmtree(staging / ".cache", ignore_errors=True)
+        names = pack_directory_to_tar(staging, destination / archive_name)
+        logger.info("Packed %d file(s) into %s", len(names), archive_name)
+        shutil.rmtree(staging)
+        resolve_source_archive(recipe_root, source_dir)
 
     def is_built(self, recipe_dir: str | Path, **_kwargs) -> bool:
         """Check whether every split manifest already exists."""
@@ -483,13 +522,15 @@ class BeatBuilder(DatasetBuilder):
             num_workers: ffmpeg processes run at the same time.
 
         Raises:
-            FileNotFoundError: If the source or ``ffmpeg`` cannot be found.
+            FileNotFoundError: If the archive or ``ffmpeg`` cannot be found, or
+                the archive holds fewer than ``expected_recordings`` complete
+                recordings.
             ValueError: If a label is unknown, a speaker is in no split, or a
                 TextGrid cannot be parsed.
             subprocess.CalledProcessError: If a cut fails.
         """
         recipe_root = Path(recipe_dir).resolve()
-        release_dir = resolve_source_root(recipe_root, source_dir)
+        archive = resolve_source_archive(recipe_root, source_dir)
         data_root = resolve_data_root(recipe_root)
 
         ffmpeg = shutil.which("ffmpeg")
@@ -501,15 +542,34 @@ class BeatBuilder(DatasetBuilder):
         rate = str(_CFG["sampling_rate"])
         types = {str(t) for t in _CFG["recording_types"]}
 
-        recordings, skipped = find_recordings(release_dir)
+        recordings, skipped = find_recordings(list_archive_members(archive))
         for reason, count in sorted(skipped.items()):
             logger.warning("Skipped %d wav file(s): %s", count, reason)
+        expected = int(_CFG["expected_recordings"])
+        if len(recordings) < expected:
+            raise FileNotFoundError(
+                f"{archive} holds {len(recordings)} of {expected} complete "
+                "recordings; download and pack it again."
+            )
+        # Labels and alignments of the kept recordings, read in one pass.
+        metadata = dict(
+            iter_archive_members(
+                archive,
+                [
+                    f"{rec['member']}{ext}"
+                    for rec in recordings
+                    if rec["type"] in types
+                    for ext in (".TextGrid", ".csv")
+                ],
+            )
+        )
 
         rows: dict[str, list[tuple[str, str, str]]] = {
             split: [] for split in _CFG["manifest_paths"]
         }
         segment_rows: list[str] = []
-        jobs: list[tuple[Path, float, float, Path]] = []
+        # Recording wav member to its pending cuts.
+        jobs: dict[str, list[tuple[float, float, Path]]] = {}
         excluded_types: Counter[str] = Counter()
         too_short = 0
         empty = 0
@@ -520,10 +580,12 @@ class BeatBuilder(DatasetBuilder):
             split = _SPLIT_OF_SPEAKER.get(int(rec["speaker"]))
             if split is None:
                 raise ValueError(f"Speaker {rec['speaker']} is in no split")
-            folder = Path(rec["dir"])
+            member = rec["member"]
             stem = rec["stem"]
-            label = read_label(folder / f"{stem}.csv")
-            segments, dropped = segment_recording(folder / f"{stem}.TextGrid")
+            label = read_label(metadata[f"{member}.csv"], f"{member}.csv")
+            segments, dropped = segment_recording(
+                metadata[f"{member}.TextGrid"], f"{member}.TextGrid"
+            )
             too_short += dropped
             if not segments:
                 empty += 1
@@ -532,7 +594,9 @@ class BeatBuilder(DatasetBuilder):
                 utt_id = f"beat-{stem}_{n:03d}"
                 wav = wav_dir / f"{utt_id}.wav"
                 if not wav.is_file():
-                    jobs.append((folder / f"{stem}.wav", seg.start, seg.end, wav))
+                    jobs.setdefault(f"{member}.wav", []).append(
+                        (seg.start, seg.end, wav)
+                    )
                 rows[split].append((utt_id, str(wav.resolve()), label))
                 segment_rows.append(
                     f"{utt_id}\t{stem}\t{seg.start:.3f}\t{seg.end:.3f}\t{label}"
@@ -544,17 +608,30 @@ class BeatBuilder(DatasetBuilder):
         logger.info(
             "Dropped %d word group(s) outside %s-%s s; %d recording(s) gave no "
             "segment",
-            too_short, _CFG["min_segment"], _CFG["max_segment"], empty,
+            too_short,
+            _CFG["min_segment"],
+            _CFG["max_segment"],
+            empty,
         )
-        logger.info("Cutting %d segment(s) with %d worker(s)", len(jobs), num_workers)
+        logger.info(
+            "Cutting %d segment(s) of %d recording(s) with %d worker(s)",
+            sum(len(cuts) for cuts in jobs.values()),
+            len(jobs),
+            num_workers,
+        )
+        # One recording at a time is held in memory; its cuts run in parallel.
         with ThreadPoolExecutor(max_workers=int(num_workers)) as pool:
-            list(pool.map(lambda j: _cut(ffmpeg, j[0], j[1], j[2], j[3], rate), jobs))
+            for name, data in iter_archive_members(archive, jobs):
+                futures = [
+                    pool.submit(_cut, ffmpeg, data, start, end, wav, rate)
+                    for start, end, wav in jobs[name]
+                ]
+                for future in futures:
+                    future.result()
 
         segments_file = data_root / str(_CFG["segments_path"])
         part = segments_file.with_suffix(segments_file.suffix + ".part")
-        part.write_text(
-            "\n".join(sorted(segment_rows)) + "\n", encoding="utf-8"
-        )
+        part.write_text("\n".join(sorted(segment_rows)) + "\n", encoding="utf-8")
         part.replace(segments_file)
 
         for split, relpath in _CFG["manifest_paths"].items():
@@ -568,6 +645,8 @@ class BeatBuilder(DatasetBuilder):
             counts = Counter(label for _, _, label in rows[split])
             logger.info(
                 "%s: wrote %d segments to %s (%s)",
-                split, len(rows[split]), manifest,
+                split,
+                len(rows[split]),
+                manifest,
                 ", ".join(f"{k} {v}" for k, v in sorted(counts.items())),
             )

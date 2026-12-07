@@ -132,7 +132,7 @@ files are averaged to mono. Split counts:
 
 Both are optional.
 
-- `EMOTIONTALK` - a directory holding `Audio.tar` (or the extracted `Audio` folder), or
+- `EMOTIONTALK` - a directory holding `Audio.tar` (kept as downloaded, not extracted), or
   where to download it (default `download/` under the recipe)
 - `EMOTIONTALK_OUTPUT` - where the converted audio and manifests are written (default `data/`)
 
@@ -147,8 +147,7 @@ error that says so.
 `prepare_source` downloads `Audio.tar` (14.8 GB) and keeps it as it is; a partial
 download is resumed. The archive is not extracted: it is not compressed, so `build()`
 reads the labels and each recording straight from it, which avoids writing about
-38,500 small files. If a directory holds an already extracted `Audio` folder and no
-`Audio.tar`, that folder is read instead. Measured (from the extracted folder, before
+38,500 small files. Measured (from the extracted folder, before
 the archive was read in place): the download took about 7 minutes; `create_dataset`
 (converting 19,250 files with 16 parallel ffmpeg jobs) took about 2 minutes;
 `collect_stats` took about 34 seconds.

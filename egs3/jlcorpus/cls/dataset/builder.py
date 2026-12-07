@@ -7,13 +7,13 @@ import os
 import re
 import shutil
 import subprocess
-import zipfile
 from importlib import resources
 from pathlib import Path
 from random import Random
 from typing import Iterator
 
 from espnet3.components.data.dataset_builder import DatasetBuilder
+from espnet3.utils.archive_utils import iter_archive_members, list_archive_members
 from espnet3.utils.config_utils import load_config_with_defaults
 
 logger = logging.getLogger(__name__)
@@ -59,14 +59,14 @@ def _emotion_map() -> dict[str, str]:
 def iter_source_candidates(
     recipe_root: Path, source_dir: str | Path | None = None
 ) -> Iterator[Path]:
-    """Yield the directories that may hold the JL-Corpus source tree, in order.
+    """Yield the directories that may hold the JL-Corpus archive, in order.
 
     Args:
         recipe_root: Resolved recipe directory.
         source_dir: Explicit location, tried first when given.
 
     Yields:
-        Path: Candidate corpus roots, most specific first.
+        Path: Candidate directories for ``archive_name``.
     """
     if source_dir:
         yield Path(source_dir).expanduser()
@@ -76,50 +76,33 @@ def iter_source_candidates(
     yield recipe_root / _CFG["dataset_path"]
 
 
-def resolve_audio_dir(root: Path) -> Path | None:
-    """Return the directory holding the recordings under ``root``.
-
-    The archive nests the audio a few levels down, but a copy is sometimes
-    flattened, so both layouts are accepted.
-
-    Args:
-        root: Candidate corpus root.
-
-    Returns:
-        Path | None: Directory holding the WAV files, or None when absent.
-    """
-    for candidate in (root / str(_CFG["audio_subdir"]), root):
-        if candidate.is_dir() and any(candidate.glob("*.wav")):
-            return candidate
-    return None
-
-
-def resolve_source_root(
+def resolve_source_archive(
     recipe_root: Path, source_dir: str | Path | None = None
 ) -> Path:
-    """Return the first candidate whose tree holds the recordings.
+    """Return the first candidate directory's copy of the corpus archive.
 
     Args:
         recipe_root: Resolved recipe directory.
         source_dir: Explicit location, tried first when given.
 
     Returns:
-        Path: Directory holding the WAV files.
+        Path: The archive as published (``archive_name``).
 
     Raises:
-        FileNotFoundError: If no candidate holds any.
+        FileNotFoundError: If no candidate holds the archive.
     """
+    archive_name = str(_CFG["archive_name"])
     checked = []
     for candidate in iter_source_candidates(recipe_root, source_dir):
-        audio_dir = resolve_audio_dir(candidate)
-        if audio_dir is not None:
-            return audio_dir
-        checked.append(str(candidate))
+        archive = candidate / archive_name
+        if archive.is_file():
+            return archive
+        checked.append(str(archive))
     raise FileNotFoundError(
-        "JL-Corpus audio not found. Checked:\n  "
+        "JL-Corpus archive not found. Checked:\n  "
         + "\n  ".join(checked)
-        + f"\nSet ${_CFG['source_env_var']} to a corpus root, or let "
-        "`prepare_source` download it."
+        + f"\nSet ${_CFG['source_env_var']} to the directory holding "
+        f"{archive_name}, or let `prepare_source` download it."
     )
 
 
@@ -139,18 +122,19 @@ def resolve_data_root(recipe_root: Path) -> Path:
 
 
 def _download_source(destination: Path) -> None:
-    """Fetch the corpus from Kaggle and unpack it.
+    """Fetch the corpus zip from Kaggle, keeping it as published.
 
     The GitHub repository carries only the supporting documents, so Kaggle is
-    the only distribution point and an API token is required.
+    the only distribution point and an API token is required. The zip is
+    fetched into a ``.part`` directory and moved into place once complete.
 
     Args:
-        destination: Directory to unpack into.
+        destination: Directory to store the archive in.
 
     Raises:
         RuntimeError: If the Kaggle CLI is missing.
         subprocess.CalledProcessError: If the download fails.
-        zipfile.BadZipFile: If the archive cannot be extracted.
+        FileNotFoundError: If Kaggle wrote no ``archive_name``.
     """
     if shutil.which("kaggle") is None:
         raise RuntimeError(
@@ -160,44 +144,23 @@ def _download_source(destination: Path) -> None:
             "https://www.kaggle.com/settings/api in ~/.kaggle/access_token or "
             "in $KAGGLE_API_TOKEN."
         )
-    destination.mkdir(parents=True, exist_ok=True)
+    archive_name = str(_CFG["archive_name"])
+    staging = destination / f"{archive_name}.part"
+    staging.mkdir(parents=True, exist_ok=True)
     dataset = str(_CFG["kaggle_dataset"])
     logger.info("Downloading %s from Kaggle (about 1.3 GB)", dataset)
     subprocess.run(
-        ["kaggle", "datasets", "download", "-d", dataset, "-p", str(destination)],
+        ["kaggle", "datasets", "download", "-d", dataset, "-p", str(staging)],
         check=True,
     )
-
-    archives = sorted(destination.glob("*.zip"))
-    if not archives:
-        raise FileNotFoundError(f"Kaggle wrote no archive into {destination}")
-    for archive in archives:
-        _extract_zip(archive, destination)
-        if _CFG.get("remove_archive", False):
-            archive.unlink(missing_ok=True)
-
-
-def _extract_zip(archive: Path, destination: Path) -> None:
-    """Extract one zip archive into ``destination``.
-
-    Members are checked against the destination first: ``ZipFile.extractall``
-    does not reject absolute paths or ``..`` components on its own.
-
-    Args:
-        archive: Archive to read.
-        destination: Directory to extract into.
-
-    Raises:
-        ValueError: If a member would be written outside ``destination``.
-        zipfile.BadZipFile: If the archive is invalid.
-    """
-    logger.info("Extracting %s", archive.name)
-    destination = destination.resolve()
-    with zipfile.ZipFile(archive) as zf:
-        for name in zf.namelist():
-            if not (destination / name).resolve().is_relative_to(destination):
-                raise ValueError(f"{archive.name} escapes its destination: {name}")
-        zf.extractall(path=destination)
+    downloaded = staging / archive_name
+    if not downloaded.is_file():
+        raise FileNotFoundError(
+            f"Kaggle wrote no {archive_name} into {staging} "
+            f"(found: {sorted(p.name for p in staging.iterdir())})"
+        )
+    downloaded.rename(destination / archive_name)
+    staging.rmdir()
 
 
 def parse_filename(name: str) -> dict[str, str] | None:
@@ -237,15 +200,17 @@ def _drop_duplicates(entries: list[dict[str, str]]) -> list[dict[str, str]]:
     return kept
 
 
-def read_entries(audio_dir: Path) -> list[dict[str, str]]:
+def read_entries(archive: Path) -> list[dict[str, str]]:
     """Collect the recordings whose emotion is in the configured set.
 
+    Only the WAV files directly in ``audio_subdir`` of the archive are read.
+
     Args:
-        audio_dir: Directory holding the WAV files.
+        archive: Corpus archive.
 
     Returns:
-        list[dict[str, str]]: Keys ``utt_id``, ``source``, ``speaker`` and
-        ``label``.
+        list[dict[str, str]]: Keys ``utt_id``, ``source`` (member name),
+        ``speaker`` and ``label``.
 
     Raises:
         FileNotFoundError: If no recording matches.
@@ -253,7 +218,14 @@ def read_entries(audio_dir: Path) -> list[dict[str, str]]:
     emotions = _emotion_map()
     entries = []
     skipped = 0
-    for wav in sorted(audio_dir.glob("*.wav")):
+    audio_subdir = str(_CFG["audio_subdir"])
+    members = sorted(
+        name
+        for name in list_archive_members(archive)
+        if name.rpartition("/")[0] == audio_subdir and name.endswith(".wav")
+    )
+    for name in members:
+        wav = Path(name)
         fields = parse_filename(wav.name)
         if fields is None:
             skipped += 1
@@ -263,7 +235,7 @@ def read_entries(audio_dir: Path) -> list[dict[str, str]]:
         entries.append(
             {
                 "utt_id": f"jlcorpus-{wav.stem}",
-                "source": str(wav),
+                "source": name,
                 "speaker": fields["speaker"],
                 "label": emotions[fields["emotion"]],
             }
@@ -271,7 +243,7 @@ def read_entries(audio_dir: Path) -> list[dict[str, str]]:
     if skipped:
         logger.warning("Skipped %d file(s) with an unexpected name", skipped)
     if not entries:
-        raise FileNotFoundError(f"No JL-Corpus audio under {audio_dir}")
+        raise FileNotFoundError(f"No JL-Corpus audio in {archive}")
     logger.info(
         "Read %d utterance(s) for emotion_set=%s", len(entries), _CFG["emotion_set"]
     )
@@ -348,9 +320,9 @@ class JLCorpusBuilder(DatasetBuilder):
         source_dir: str | Path | None = None,
         **_kwargs,
     ) -> bool:
-        """Check whether a JL-Corpus source tree is reachable."""
+        """Check whether the JL-Corpus archive is reachable."""
         try:
-            resolve_source_root(Path(recipe_dir).resolve(), source_dir)
+            resolve_source_archive(Path(recipe_dir).resolve(), source_dir)
         except FileNotFoundError:
             return False
         return True
@@ -361,7 +333,10 @@ class JLCorpusBuilder(DatasetBuilder):
         source_dir: str | Path | None = None,
         **_kwargs,
     ) -> None:
-        """Download and unpack the corpus unless it is already available.
+        """Download the corpus archive unless it is already available.
+
+        The archive is kept as published; `build()` reads the recordings from
+        it without extracting them.
 
         Args:
             recipe_dir: Recipe directory, used to resolve relative locations.
@@ -369,7 +344,7 @@ class JLCorpusBuilder(DatasetBuilder):
                 variable and the recipe-local download directory.
 
         Raises:
-            FileNotFoundError: If the tree is still incomplete afterwards.
+            FileNotFoundError: If the archive is still missing afterwards.
             RuntimeError: If the Kaggle CLI is missing.
         """
         recipe_root = Path(recipe_dir).resolve()
@@ -379,7 +354,7 @@ class JLCorpusBuilder(DatasetBuilder):
 
         destination = next(iter_source_candidates(recipe_root, source_dir))
         _download_source(destination)
-        resolve_source_root(recipe_root, source_dir)
+        resolve_source_archive(recipe_root, source_dir)
 
     def is_built(self, recipe_dir: str | Path, **_kwargs) -> bool:
         """Check whether every split manifest already exists."""
@@ -406,7 +381,7 @@ class JLCorpusBuilder(DatasetBuilder):
             subprocess.CalledProcessError: If a resample fails.
         """
         recipe_root = Path(recipe_dir).resolve()
-        audio_dir = resolve_source_root(recipe_root, source_dir)
+        archive = resolve_source_archive(recipe_root, source_dir)
         data_root = resolve_data_root(recipe_root)
 
         ffmpeg = shutil.which("ffmpeg")
@@ -419,37 +394,47 @@ class JLCorpusBuilder(DatasetBuilder):
         wav_dir.mkdir(parents=True, exist_ok=True)
         sampling_rate = str(_CFG["sampling_rate"])
 
-        entries = read_entries(audio_dir)
+        entries = read_entries(archive)
         assignment = assign_splits(entries)
+
+        by_member = {entry["source"]: entry for entry in entries}
+        pending = [
+            name
+            for name, entry in by_member.items()
+            if not (wav_dir / f"{entry['utt_id']}.wav").is_file()
+        ]
+        logger.info("Converting %d recording(s) from %s", len(pending), archive.name)
+        for name, data in iter_archive_members(archive, pending):
+            wav = wav_dir / f"{by_member[name]['utt_id']}.wav"
+            # `-f wav` sets the format, so the `.part` extension is fine.
+            part = wav.with_suffix(wav.suffix + ".part")
+            subprocess.run(
+                [
+                    ffmpeg,
+                    "-i",
+                    "pipe:0",
+                    "-ac",
+                    "1",
+                    "-ar",
+                    sampling_rate,
+                    "-f",
+                    "wav",
+                    "-y",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    str(part),
+                ],
+                input=data,
+                check=True,
+            )
+            part.replace(wav)
 
         rows: dict[str, list[tuple[str, str, str]]] = {
             split: [] for split in _CFG["manifest_paths"]
         }
         for entry in entries:
             wav = wav_dir / f"{entry['utt_id']}.wav"
-            if not wav.is_file():
-                # `-f wav` sets the format, so the `.part` extension is fine.
-                part = wav.with_suffix(wav.suffix + ".part")
-                subprocess.run(
-                    [
-                        ffmpeg,
-                        "-i",
-                        entry["source"],
-                        "-ac",
-                        "1",
-                        "-ar",
-                        sampling_rate,
-                        "-f",
-                        "wav",
-                        "-y",
-                        "-hide_banner",
-                        "-loglevel",
-                        "error",
-                        str(part),
-                    ],
-                    check=True,
-                )
-                part.replace(wav)
             rows[assignment[entry["utt_id"]]].append(
                 (entry["utt_id"], str(wav.resolve()), entry["label"])
             )

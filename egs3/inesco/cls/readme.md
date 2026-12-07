@@ -77,14 +77,15 @@ WAV with ffmpeg; `remove_long_short` drops nothing.
 Two environment variables control where the data lives. Both are optional and
 default to `download/` and `data/` under the recipe.
 
-- `INESCO` — the directory holding `audio/*.wav`, or where to download it to
+- `INESCO` — the directory holding `hzrznx3xs5-1.zip` (kept as downloaded, not extracted), or where to download it to
 - `INESCO_OUTPUT` — where the converted audio and manifests are written
 
 ## Download
 
-`prepare_source` downloads the dataset's zip from Mendeley Data (1.4 GB, the
-"Download all" file of the dataset page), reads each recording's size and SHA-256
-from the Mendeley Data API listing, and writes only recordings that match it.
+`prepare_source` downloads the dataset's zip from Mendeley Data (`hzrznx3xs5-1.zip`,
+1.4 GB, the "Download all" file of the dataset page), checks each recording in it
+against the size and SHA-256 of the Mendeley Data API listing, and keeps the zip as
+it is; `create_dataset` reads the recordings straight from the zip.
 Mendeley rejects requests that do not send a browser-like `User-Agent`, so the
 recipe sends one. The dataset is licensed CC BY 4.0 (the license field of the
 Mendeley listing). Please cite the Mendeley record above.
@@ -113,7 +114,7 @@ depends on the network.
 
 | step | time |
 |---|---|
-| `prepare_source` (download of the 1.4 GB zip, SHA-256 checks, extraction of 2,399 files) | 291.1 s |
+| `prepare_source` (download of the 1.4 GB zip, SHA-256 checks, extraction of 2,399 files; measured before the recipe stopped extracting) | 291.1 s |
 | `create_dataset` (conversion to 16 kHz mono, one file at a time) | 122.0 s |
 | `remove_long_short` | 14.4 s |
 | the whole `create_dataset remove_long_short prepare_labels` command | 2 min 22.9 s (includes starting `pixi` and Python) |

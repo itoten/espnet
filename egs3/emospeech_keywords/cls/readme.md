@@ -35,7 +35,7 @@ and `happy`.
 Environment variables (both optional; defaults are `download/` and `data/` under the
 recipe):
 
-- `EMOSPEECH_KEYWORDS` — the directory holding the extracted `emospeech-dataset-v1/`
+- `EMOSPEECH_KEYWORDS` — the directory holding `emospeech.zip` (kept as downloaded, not extracted), or where to download it to
 - `EMOSPEECH_KEYWORDS_OUTPUT` — where the copied audio and manifests are written
 
 ## The data
@@ -87,11 +87,13 @@ How these were counted: the emotion field of each file name. The keyword field h
 ([ujjwal9/emospeech](https://www.kaggle.com/datasets/ujjwal9/emospeech)) with the
 Kaggle CLI (`kaggle`, which needs an API token from
 https://www.kaggle.com/settings/api in `~/.kaggle/access_token` or
-`$KAGGLE_API_TOKEN`), extracts it into `$EMOSPEECH_KEYWORDS` and deletes the zip,
-as `egs3/jlcorpus/cls` does. A zip downloaded by hand also works: extract it and
-point `$EMOSPEECH_KEYWORDS` at the folder that holds `emospeech-dataset-v1/`. On one run
-`create_dataset`, which copies the audio, took 342 seconds. The download time was
-not measured.
+`$KAGGLE_API_TOKEN`) as `emospeech.zip` into `$EMOSPEECH_KEYWORDS` and keeps it as
+it is; `create_dataset` reads the recordings straight from the zip. Kaggle publishes
+no checksum, so the download is checked by counting its 7,735 wav files. A zip
+downloaded by hand also works: save it as `emospeech.zip` (the web page names it
+`archive.zip`) without extracting it, and point `$EMOSPEECH_KEYWORDS` at its folder.
+On one run `create_dataset`, which copies the audio, took 342 seconds (measured when
+it read the extracted files). The download time was not measured.
 
 ## Splits
 

@@ -8,13 +8,17 @@ import os
 import re
 import shutil
 import subprocess
-import zipfile
 from importlib import resources
 from pathlib import Path
 from random import Random
 from typing import Iterator
 
 from espnet3.components.data.dataset_builder import DatasetBuilder
+from espnet3.utils.archive_utils import (
+    iter_archive_members,
+    list_archive_members,
+    read_archive_member,
+)
 from espnet3.utils.config_utils import load_config_with_defaults
 from espnet3.utils.download_utils import download_url
 
@@ -41,14 +45,14 @@ _LABEL_MAP = {str(k): str(v) for k, v in _CFG["label_map"].items()}
 def iter_source_candidates(
     recipe_root: Path, source_dir: str | Path | None = None
 ) -> Iterator[Path]:
-    """Yield the directories that may hold the Emotional EMA source tree, in order.
+    """Yield the directories that may hold the Emotional EMA archive, in order.
 
     Args:
         recipe_root: Resolved recipe directory.
         source_dir: Explicit location, tried first when given.
 
     Yields:
-        Path: Candidate corpus roots, most specific first.
+        Path: Candidate directories for ``archive_name``.
     """
     if source_dir:
         yield Path(source_dir).expanduser()
@@ -58,43 +62,33 @@ def iter_source_candidates(
     yield recipe_root / _CFG["dataset_path"]
 
 
-def resolve_source_root(
+def resolve_source_archive(
     recipe_root: Path, source_dir: str | Path | None = None
 ) -> Path:
-    """Return the first candidate holding the recordings and the label tables.
-
-    Both are searched recursively, since they sit in a single `EMA_5EMO_NSF/`
-    directory.
+    """Return the first candidate directory's copy of the corpus archive.
 
     Args:
         recipe_root: Resolved recipe directory.
         source_dir: Explicit location, tried first when given.
 
     Returns:
-        Path: Corpus root holding ``expected_files`` recordings and
-        ``expected_label_tables`` label tables below it.
+        Path: The archive as published (``archive_name``).
 
     Raises:
-        FileNotFoundError: If no candidate qualifies.
+        FileNotFoundError: If no candidate holds the archive.
     """
+    archive_name = str(_CFG["archive_name"])
     checked = []
     for candidate in iter_source_candidates(recipe_root, source_dir):
-        if (
-            candidate.is_dir()
-            and sum(
-                1 for wav in candidate.rglob("*.wav") if FILENAME_RE.match(wav.name)
-            )
-            >= _CFG["expected_files"]
-            and len(_label_tables(candidate)) >= _CFG["expected_label_tables"]
-        ):
-            return candidate
-        checked.append(str(candidate))
+        archive = candidate / archive_name
+        if archive.is_file():
+            return archive
+        checked.append(str(archive))
     raise FileNotFoundError(
-        "Complete Emotional EMA audio not found. Checked:\n  "
+        "Emotional EMA archive not found. Checked:\n  "
         + "\n  ".join(checked)
-        + f"\nSet ${_CFG['source_env_var']} to a directory holding the "
-        "extracted `EMA_5EMO_NSF/` directory (recordings and `*_best_emo` label "
-        "tables), or let `prepare_source` download it from Zenodo."
+        + f"\nSet ${_CFG['source_env_var']} to the directory holding "
+        f"{archive_name}, or let `prepare_source` download it from Zenodo."
     )
 
 
@@ -113,46 +107,38 @@ def resolve_data_root(recipe_root: Path) -> Path:
     return recipe_root / _CFG["data_path"]
 
 
-def _label_tables(root: Path) -> list[Path]:
-    """Return the listener label tables below ``root``."""
-    return sorted(root.rglob("*" + str(_CFG["label_table_suffix"])))
-
-
-def _extract_wavs(archive: Path, destination: Path) -> None:
-    """Extract the WAV files and label tables of the archive into ``destination``.
+def _verify_md5(archive: Path, expected: str) -> None:
+    """Check the archive against the published checksum.
 
     Args:
-        archive: ``.zip`` archive to read.
-        destination: Directory to extract into.
+        archive: Archive to read.
+        expected: Hex digest from the Zenodo record.
 
     Raises:
-        zipfile.BadZipFile: If the archive is invalid.
-        ValueError: If a member would be written outside ``destination``.
+        ValueError: If the digest does not match.
     """
-    logger.info("Extracting %s", archive.name)
-    root = destination.resolve()
-    with zipfile.ZipFile(archive) as zf:
-        for member in zf.namelist():
-            if not member.lower().endswith(
-                (".wav", str(_CFG["label_table_suffix"]))
-            ):
-                continue
-            if member.startswith("__MACOSX/"):
-                continue
-            if not (root / member).resolve().is_relative_to(root):
-                raise ValueError(f"Unsafe path in archive: {member}")
-            zf.extract(member, destination)
+    digest = hashlib.md5()
+    with archive.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            digest.update(chunk)
+    actual = digest.hexdigest()
+    if actual != expected:
+        raise ValueError(
+            f"{archive.name} has md5 {actual}, but the Zenodo record lists "
+            f"{expected}. Delete it and let this stage fetch it again."
+        )
+    logger.info("Checksum verified: %s", actual)
 
 
 def _download_source(destination: Path) -> None:
-    """Fetch the archive and unpack its WAV files.
+    """Fetch and verify the archive, keeping it as published.
 
     Args:
-        destination: Directory to unpack into.
+        destination: Directory to store the archive in.
 
     Raises:
         urllib.error.URLError: If the download fails.
-        zipfile.BadZipFile: If the archive cannot be extracted.
+        ValueError: If the checksum does not match.
     """
     destination.mkdir(parents=True, exist_ok=True)
     archive_name = str(_CFG["archive_name"])
@@ -163,20 +149,40 @@ def _download_source(destination: Path) -> None:
     archive_path = destination / archive_name
     part = archive_path.with_suffix(archive_path.suffix + ".part")
     download_url(url, part, logger=logger)
-    digest = hashlib.md5(part.read_bytes()).hexdigest()
-    if digest != str(_CFG["archive_md5"]):
-        raise ValueError(f"MD5 mismatch for {archive_name}: {digest}")
+    _verify_md5(part, str(_CFG["archive_md5"]))
     part.rename(archive_path)
-    _extract_wavs(archive_path, destination)
-    if _CFG.get("remove_archive", False):
-        archive_path.unlink(missing_ok=True)
 
 
-def read_labels(source_root: Path) -> dict[str, str]:
+def list_sources(archive: Path) -> tuple[list[str], list[str]]:
+    """Return the recording and label-table members the recipe reads.
+
+    These are the members the recipe used to extract: ``.wav`` files and
+    ``*_best_emo`` tables outside ``__MACOSX/``.
+
+    Args:
+        archive: Corpus archive.
+
+    Returns:
+        tuple[list[str], list[str]]: Recording members and label-table
+        members, each sorted.
+    """
+    suffix = str(_CFG["label_table_suffix"])
+    members = [
+        name
+        for name in list_archive_members(archive)
+        if not name.startswith("__MACOSX/") and not Path(name).name.startswith("._")
+    ]
+    wavs = sorted(name for name in members if name.endswith(".wav"))
+    tables = sorted(name for name in members if Path(name).name.endswith(suffix))
+    return wavs, tables
+
+
+def read_labels(archive: Path, tables: list[str]) -> dict[str, str]:
     """Read the final listener label of every utterance.
 
     Args:
-        source_root: Corpus root with the label tables somewhere below it.
+        archive: Corpus archive.
+        tables: Label-table members of the archive.
 
     Returns:
         dict[str, str]: Recording name without extension to manifest label.
@@ -185,8 +191,9 @@ def read_labels(source_root: Path) -> dict[str, str]:
         ValueError: If a code is unknown or an utterance is listed twice.
     """
     labels: dict[str, str] = {}
-    for table in _label_tables(source_root):
-        for line in table.read_text(encoding="utf-8").splitlines():
+    for table in tables:
+        text = read_archive_member(archive, table).decode("utf-8")
+        for line in text.splitlines():
             fields = line.split()
             if not fields:
                 continue
@@ -202,26 +209,38 @@ def read_labels(source_root: Path) -> dict[str, str]:
     return labels
 
 
-def read_entries(source_root: Path) -> list[dict[str, str]]:
+def read_entries(archive: Path) -> list[dict[str, str]]:
     """Collect the recordings, taking the label from the listener evaluation.
 
     Args:
-        source_root: Corpus root with the recordings somewhere below it.
+        archive: Corpus archive.
 
     Returns:
-        list[dict[str, str]]: Keys ``utt_id``, ``source``, ``speaker`` and
-        ``label``.
+        list[dict[str, str]]: Keys ``utt_id``, ``source`` (member name),
+        ``speaker`` and ``label``.
 
     Raises:
         ValueError: If a recording has no label, a label has no recording, or
             two files share a name (the name is the utterance id).
-        FileNotFoundError: If no recording is found.
+        FileNotFoundError: If the archive holds fewer than ``expected_files``
+            recordings or ``expected_label_tables`` label tables.
     """
-    labels = read_labels(source_root)
+    wavs, tables = list_sources(archive)
+    n_matching = sum(1 for name in wavs if FILENAME_RE.match(Path(name).name))
+    if n_matching < int(_CFG["expected_files"]) or len(tables) < int(
+        _CFG["expected_label_tables"]
+    ):
+        raise FileNotFoundError(
+            f"{archive} holds {n_matching} recording(s) and {len(tables)} label "
+            f"table(s); expected {_CFG['expected_files']} and "
+            f"{_CFG['expected_label_tables']}. Download it again."
+        )
+    labels = read_labels(archive, tables)
     entries = []
     seen: dict[str, Path] = {}
     skipped = 0
-    for wav in sorted(source_root.rglob("*.wav")):
+    for name in wavs:
+        wav = Path(name)
         fields = FILENAME_RE.match(wav.name)
         if fields is None:
             skipped += 1
@@ -234,7 +253,7 @@ def read_entries(source_root: Path) -> list[dict[str, str]]:
         entries.append(
             {
                 "utt_id": f"emotional_ema-{wav.stem}",
-                "source": str(wav),
+                "source": name,
                 "speaker": fields["speaker"],
                 "label": labels[wav.stem],
             }
@@ -245,7 +264,7 @@ def read_entries(source_root: Path) -> list[dict[str, str]]:
     if skipped:
         logger.warning("Skipped %d file(s) with an unexpected name", skipped)
     if not entries:
-        raise FileNotFoundError(f"No Emotional EMA audio under {source_root}")
+        raise FileNotFoundError(f"No Emotional EMA audio in {archive}")
     logger.info(
         "Read %d utterance(s) from %d speaker(s)",
         len(entries),
@@ -313,9 +332,9 @@ class EmotionalEmaBuilder(DatasetBuilder):
         source_dir: str | Path | None = None,
         **_kwargs,
     ) -> bool:
-        """Check whether a Emotional EMA source tree is reachable."""
+        """Check whether the corpus archive is reachable."""
         try:
-            resolve_source_root(Path(recipe_dir).resolve(), source_dir)
+            resolve_source_archive(Path(recipe_dir).resolve(), source_dir)
         except FileNotFoundError:
             return False
         return True
@@ -326,7 +345,10 @@ class EmotionalEmaBuilder(DatasetBuilder):
         source_dir: str | Path | None = None,
         **_kwargs,
     ) -> None:
-        """Download and unpack the corpus unless it is already available.
+        """Download the corpus archive unless it is already available.
+
+        The archive is kept as published; `build()` reads the recordings from
+        it without extracting them.
 
         Args:
             recipe_dir: Recipe directory, used to resolve relative locations.
@@ -334,7 +356,8 @@ class EmotionalEmaBuilder(DatasetBuilder):
                 variable and the recipe-local download directory.
 
         Raises:
-            FileNotFoundError: If the tree is still incomplete afterwards.
+            FileNotFoundError: If the archive is still missing afterwards.
+            ValueError: If the archive fails its checksum.
         """
         recipe_root = Path(recipe_dir).resolve()
         if self.is_source_prepared(recipe_dir, source_dir):
@@ -343,7 +366,7 @@ class EmotionalEmaBuilder(DatasetBuilder):
 
         destination = next(iter_source_candidates(recipe_root, source_dir))
         _download_source(destination)
-        resolve_source_root(recipe_root, source_dir)
+        resolve_source_archive(recipe_root, source_dir)
 
     def is_built(self, recipe_dir: str | Path, **_kwargs) -> bool:
         """Check whether every split manifest already exists."""
@@ -370,7 +393,7 @@ class EmotionalEmaBuilder(DatasetBuilder):
             subprocess.CalledProcessError: If a resample fails.
         """
         recipe_root = Path(recipe_dir).resolve()
-        source_root = resolve_source_root(recipe_root, source_dir)
+        archive = resolve_source_archive(recipe_root, source_dir)
         data_root = resolve_data_root(recipe_root)
 
         ffmpeg = shutil.which("ffmpeg")
@@ -383,36 +406,47 @@ class EmotionalEmaBuilder(DatasetBuilder):
         wav_dir.mkdir(parents=True, exist_ok=True)
         sampling_rate = str(_CFG["sampling_rate"])
 
-        entries = read_entries(source_root)
+        _verify_md5(archive, str(_CFG["archive_md5"]))
+        entries = read_entries(archive)
         assignment = assign_splits(entries)
+
+        by_member = {entry["source"]: entry for entry in entries}
+        pending = [
+            name
+            for name, entry in by_member.items()
+            if not (wav_dir / f"{entry['utt_id']}.wav").is_file()
+        ]
+        logger.info("Converting %d recording(s) from %s", len(pending), archive.name)
+        for name, data in iter_archive_members(archive, pending):
+            wav = wav_dir / f"{by_member[name]['utt_id']}.wav"
+            part = wav.with_suffix(wav.suffix + ".part")
+            subprocess.run(
+                [
+                    ffmpeg,
+                    "-i",
+                    "pipe:0",
+                    "-ac",
+                    "1",
+                    "-ar",
+                    sampling_rate,
+                    "-f",
+                    "wav",
+                    "-y",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    str(part),
+                ],
+                input=data,
+                check=True,
+            )
+            part.replace(wav)
 
         rows: dict[str, list[tuple[str, str, str]]] = {
             split: [] for split in _CFG["manifest_paths"]
         }
         for entry in entries:
             wav = wav_dir / f"{entry['utt_id']}.wav"
-            if not wav.is_file():
-                part = wav.with_suffix(wav.suffix + ".part")
-                subprocess.run(
-                    [
-                        ffmpeg,
-                        "-i",
-                        entry["source"],
-                        "-ac",
-                        "1",
-                        "-ar",
-                        sampling_rate,
-                        "-f",
-                        "wav",
-                        "-y",
-                        "-hide_banner",
-                        "-loglevel",
-                        "error",
-                        str(part),
-                    ],
-                    check=True,
-                )
-                part.replace(wav)
             rows[assignment[entry["utt_id"]]].append(
                 (entry["utt_id"], str(wav.resolve()), entry["label"])
             )

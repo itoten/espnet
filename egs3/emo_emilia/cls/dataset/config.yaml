@@ -1,19 +1,25 @@
 builder:
   # Source layout ---------------------------------------------------------
-  # `<source>/wav/<index>.wav` and `<source>/Emo-Emilia-ALL.jsonl`, one JSON
+  # The release is 1,400 single files, so it is kept packed in one
+  # uncompressed tar (`archive_name`) whose members are named by their
+  # repository path: `wav/<index>.wav` and `Emo-Emilia-ALL.jsonl`, one JSON
   # object per line: {"index", "emotion", "wav", "text"}. The `wav` field
   # reads `./Emo-Emilia/wav/<index>.wav`, a path from the authors' own
   # layout; the files sit at `wav/<index>.wav` in the release, so only the
   # file name of `wav` is used. `index` starts with `EN_` or `ZH_`, the
-  # language of the clip (English or Mandarin Chinese).
+  # language of the clip (English or Mandarin Chinese). Point `EMO_EMILIA`
+  # at the directory holding the tar; the clips are read from it without
+  # extracting.
   source_env_var: EMO_EMILIA
   dataset_path: download
+  archive_name: emo_emilia_001.tar
   annotation_file: Emo-Emilia-ALL.jsonl
   audio_subdir: wav
 
   # Download --------------------------------------------------------------
   # Hugging Face dataset ASLP-lab/Emo-Emilia at a pinned commit (open, no
-  # login; CC BY-NC 4.0).
+  # login; CC BY-NC 4.0). `prepare_source` downloads the files below into a
+  # staging folder, packs them into `archive_name` and removes the folder.
   hf_repo: ASLP-lab/Emo-Emilia
   hf_revision: 519da7a59f4a5a9b9bba5b5c318f1e2ee0eed97a
   allow_patterns:

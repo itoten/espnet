@@ -1,5 +1,7 @@
 builder:
   # Source layout ---------------------------------------------------------
+  # The Kaggle zip is kept as it is and read without extracting it. Point
+  # `BASER` at the directory holding `archive_name`. Its recordings are
   # `BASER_DATASET/<F|M>_<n>_<NAME>_S_<sentence>_<EMOTION>_<take>.wav`, e.g.
   # `M_4_RIAD_S_2_ANGRY_3.wav`: speaker (sex, number, name), sentence number,
   # emotion, take number (a few names lack the take or have an odd one).
@@ -10,12 +12,12 @@ builder:
   # Download --------------------------------------------------------------
   # `prepare_source` fetches the zip with the Kaggle CLI, which needs an API
   # token (~/.kaggle/access_token or $KAGGLE_API_TOKEN), as jlcorpus/cls does.
-  # A zip fetched by hand also works: extract it so that `BASER_DATASET/`
-  # lies inside `$BASER`.
+  # A zip fetched by hand also works: put it, unextracted, into `$BASER` under
+  # the name the Kaggle CLI gives it (`archive_name`).
   request_url: https://www.kaggle.com/datasets/jabedcse/baser-dataset
   kaggle_dataset: jabedcse/baser-dataset
-  remove_archive: true
-  # Fewer files means an interrupted extraction.
+  archive_name: baser-dataset.zip
+  # Fewer wav files means a damaged download.
   expected_files: 750
 
   # Labels ----------------------------------------------------------------

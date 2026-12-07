@@ -14,8 +14,11 @@ The corpus is distributed on
 [Kaggle](https://www.kaggle.com/datasets/tli725/jl-corpus), which needs an API
 token (`pip install kaggle`, then a token from
 https://www.kaggle.com/settings/api in `~/.kaggle/access_token` or
-`$KAGGLE_API_TOKEN`). `JLCORPUS` points at an existing corpus tree, or where
-to download it to.
+`$KAGGLE_API_TOKEN`). The zip is kept as downloaded (`jl-corpus.zip`, not
+extracted) and `create_dataset` reads the recordings straight from it.
+`JLCORPUS` points at the directory holding that zip, or where to download it
+to; a zip downloaded by hand from the Kaggle page works once renamed to
+`jl-corpus.zip`.
 
 Seven pairs of clips have the same or nearly the same sound: six are the `a` and `b`
 versions of one sentence by `female1` in `excited` (`5a`/`5b`, `6a`/`6b` and `9a`/`9b`,

@@ -1,7 +1,10 @@
 builder:
   # Source layout ---------------------------------------------------------
-  # `<Emotion>/<NNN>.wav` (e.g. `Happy/001.wav`), as in the release's zip.
-  # Despite the extension, the files are Ogg Opus streams; ffmpeg reads them.
+  # The release's zip is kept as it is and read without extracting it. Its
+  # recordings are `<Emotion>/<NNN>.wav` (e.g. `Happy/001.wav`). Despite the
+  # extension, the files are Ogg Opus streams; ffmpeg reads them. Point
+  # `INDIANENGLISH` at the directory holding `archive_name`, or let the recipe
+  # download it into `<recipe_dir>/download`.
   source_env_var: INDIANENGLISH
   dataset_path: download
 

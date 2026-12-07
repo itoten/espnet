@@ -1,19 +1,22 @@
 builder:
   # Source layout ---------------------------------------------------------
   # `<speaker>.<emotion>_<word>_<take>.wav` at the top level of the archive,
-  # e.g. `m1.a_nie_1.wav`.
+  # e.g. `m1.a_nie_1.wav`. The published zip is kept as it is and read without
+  # extracting it. Point `POLISHEMO` at the directory holding `archive_name`, or
+  # let the recipe download it into `<recipe_dir>/download`.
   source_env_var: POLISHEMO
   dataset_path: download
 
   # Download --------------------------------------------------------------
   # MOST Wiedzy (Bridge of Knowledge) Open Research Data, DOI
   # 10.34808/h46c-hb44, CC BY 4.0. The `/download` URL redirects to a signed
-  # storage URL; the record publishes no checksum.
+  # storage URL; the record publishes no checksum, so the byte size the storage
+  # reports is checked. The zip is stored under the name the storage gives it.
   download_url: https://mostwiedzy.pl/en/open-research-data/emotions-in-polish-speech-recordings,11190523461146169-0/download
-  archive_name: polishemo.zip
-  # Fewer files means an interrupted extraction.
+  archive_name: Speech_emotions.zip
+  archive_bytes: 28584718
+  # Fewer files means a damaged download.
   expected_files: 450
-  remove_archive: true
 
   # Labels ----------------------------------------------------------------
   # The file name's emotion code to manifest label, as listed in the record's

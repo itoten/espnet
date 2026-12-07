@@ -3,17 +3,19 @@
 from __future__ import annotations
 
 import csv
+import hashlib
+import io
 import logging
 import os
 import shutil
 import subprocess
-import zipfile
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from importlib import resources
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Iterator
 
 from espnet3.components.data.dataset_builder import DatasetBuilder
+from espnet3.utils.archive_utils import iter_archive_members, list_archive_members
 from espnet3.utils.config_utils import load_config_with_defaults
 from espnet3.utils.download_utils import download_url
 
@@ -34,14 +36,14 @@ _DROP_STYLES = {str(s) for s in _CFG["drop_styles"]}
 def iter_source_candidates(
     recipe_root: Path, source_dir: str | Path | None = None
 ) -> Iterator[Path]:
-    """Yield the directories that may hold the corpus, in order.
+    """Yield the directories that may hold the corpus archive, in order.
 
     Args:
         recipe_root: Resolved recipe directory.
         source_dir: Explicit location, tried first when given.
 
     Yields:
-        Path: Candidate roots, each expected to hold ``recordings/``.
+        Path: Candidate directories for ``archive_name``.
     """
     if source_dir:
         yield Path(source_dir).expanduser()
@@ -51,35 +53,33 @@ def iter_source_candidates(
     yield recipe_root / _CFG["dataset_path"]
 
 
-def resolve_source_root(
+def resolve_source_archive(
     recipe_root: Path, source_dir: str | Path | None = None
 ) -> Path:
-    """Return the first candidate holding every recording.
+    """Return the first candidate directory's copy of the corpus archive.
 
     Args:
         recipe_root: Resolved recipe directory.
         source_dir: Explicit location, tried first when given.
 
     Returns:
-        Path: Root whose ``recordings/`` directory holds the speaker directories.
+        Path: The archive as published (``archive_name``).
 
     Raises:
-        FileNotFoundError: If no candidate holds ``expected_files`` recordings.
+        FileNotFoundError: If no candidate holds the archive.
     """
+    archive_name = str(_CFG["archive_name"])
     checked = []
     for candidate in iter_source_candidates(recipe_root, source_dir):
-        recordings = candidate / str(_CFG["recordings_subdir"])
-        n_flac = (
-            sum(1 for _ in recordings.rglob("*.flac")) if recordings.is_dir() else 0
-        )
-        if n_flac >= int(_CFG["expected_files"]):
-            return candidate
-        checked.append(f"{candidate} ({n_flac}/{_CFG['expected_files']} flac files)")
+        archive = candidate / archive_name
+        if archive.is_file():
+            return archive
+        checked.append(str(archive))
     raise FileNotFoundError(
-        "Complete Talromur 3 recordings not found. Checked:\n  "
+        "Talromur 3 archive not found. Checked:\n  "
         + "\n  ".join(checked)
-        + f"\nSet ${_CFG['source_env_var']} to a directory holding the extracted "
-        f"`{_CFG['recordings_subdir']}/`, or let `prepare_source` download it."
+        + f"\nSet ${_CFG['source_env_var']} to the directory holding "
+        f"{archive_name}, or let `prepare_source` download it."
     )
 
 
@@ -98,96 +98,114 @@ def resolve_data_root(recipe_root: Path) -> Path:
     return recipe_root / _CFG["data_path"]
 
 
-def _extract(archive: Path, destination: Path) -> None:
-    """Extract the FLAC files and index tables, after testing the archive.
+def _verify_md5(archive: Path) -> None:
+    """Check the archive against the checksum the CLARIN-IS item lists.
 
     Args:
-        archive: ``.zip`` archive to read.
-        destination: Directory to extract into.
+        archive: Archive to read.
 
     Raises:
-        zipfile.BadZipFile: If the archive is corrupt.
-        ValueError: If a member would be written outside ``destination``.
+        ValueError: If the digest does not match.
     """
-    root = destination.resolve()
-    with zipfile.ZipFile(archive) as zf:
-        bad = zf.testzip()
-        if bad is not None:
-            raise zipfile.BadZipFile(f"Corrupt member in {archive.name}: {bad}")
-        for member in zf.namelist():
-            if not member.endswith((".flac", "index.tsv")):
-                continue
-            if not (root / member).resolve().is_relative_to(root):
-                raise ValueError(f"Unsafe path in archive: {member}")
-            zf.extract(member, destination)
+    expected = str(_CFG["archive_md5"])
+    digest = hashlib.md5()
+    with archive.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            digest.update(chunk)
+    actual = digest.hexdigest()
+    if actual != expected:
+        raise ValueError(
+            f"{archive.name} has md5 {actual}, but the CLARIN-IS item lists "
+            f"{expected}. Delete it and let this stage fetch it again."
+        )
+    logger.info("Checksum verified: %s", actual)
 
 
 def _download_source(destination: Path) -> None:
-    """Fetch the recordings archive and unpack it.
+    """Fetch and verify the recordings archive, keeping it as published.
 
     Args:
-        destination: Directory to unpack into.
+        destination: Directory to store the archive in.
 
     Raises:
         urllib.error.URLError: If the download fails.
-        zipfile.BadZipFile: If the archive is corrupt.
+        ValueError: If the checksum does not match.
     """
     destination.mkdir(parents=True, exist_ok=True)
     archive = destination / str(_CFG["archive_name"])
     part = archive.with_suffix(archive.suffix + ".part")
     download_url(str(_CFG["archive_url"]), part, logger=logger)
+    _verify_md5(part)
     part.rename(archive)
-    _extract(archive, destination)
-    if _CFG.get("remove_archive", False):
-        archive.unlink(missing_ok=True)
 
 
-def read_entries(source_root: Path) -> list[dict[str, str]]:
+def read_entries(archive: Path) -> list[dict[str, str]]:
     """Read every speaker's ``index.tsv`` into one row per emotional recording.
 
     Args:
-        source_root: Root holding ``recordings/``.
+        archive: Corpus archive, whose members sit under ``recordings/``.
 
     Returns:
-        list[dict[str, str]]: Keys ``utt_id``, ``source``, ``speaker`` and
-        ``label``.
+        list[dict[str, str]]: Keys ``utt_id``, ``source`` (member name),
+        ``speaker`` and ``label``.
 
     Raises:
         ValueError: If a style is neither mapped nor dropped, or a file name
             is repeated.
-        FileNotFoundError: If an indexed recording is absent or nothing is found.
+        FileNotFoundError: If the archive holds fewer than ``expected_files``
+            recordings, an indexed recording is absent or nothing is found.
     """
-    recordings = source_root / str(_CFG["recordings_subdir"])
+    recordings = str(_CFG["recordings_subdir"])
+    members = set(list_archive_members(archive))
+    n_flac = sum(
+        1 for m in members if m.startswith(recordings + "/") and m.endswith(".flac")
+    )
+    if n_flac < int(_CFG["expected_files"]):
+        raise FileNotFoundError(
+            f"{archive} holds {n_flac} flac file(s) under `{recordings}/`; "
+            f"expected {_CFG['expected_files']}. Download it again."
+        )
+    indexes = sorted(
+        (
+            m
+            for m in members
+            if len(PurePosixPath(m).parts) == 3
+            and PurePosixPath(m).parts[0] == recordings
+            and PurePosixPath(m).name == "index.tsv"
+        ),
+        key=PurePosixPath,
+    )
     entries = []
     seen: set[str] = set()
     dropped: dict[str, int] = {}
-    for index in sorted(recordings.glob("*/index.tsv")):
-        with index.open("r", encoding="utf-8", newline="") as fh:
-            for row in csv.reader(fh, delimiter="\t"):
-                name, speaker, style = row[0], row[1], row[2]
-                if style in _DROP_STYLES:
-                    dropped[style] = dropped.get(style, 0) + 1
-                    continue
-                if style not in _EMOTION_MAP:
-                    raise ValueError(
-                        f"Unknown style {style!r} in {index}. "
-                        f"Known: {sorted(_EMOTION_MAP)}; "
-                        f"dropped: {sorted(_DROP_STYLES)}"
-                    )
-                wav = index.parent / style / name
-                if not wav.is_file():
-                    raise FileNotFoundError(f"Indexed recording is absent: {wav}")
-                if name in seen:
-                    raise ValueError(f"Duplicate recording name: {name}")
-                seen.add(name)
-                entries.append(
-                    {
-                        "utt_id": f"talromur3-{Path(name).stem}",
-                        "source": str(wav),
-                        "speaker": speaker,
-                        "label": _EMOTION_MAP[style],
-                    }
+    for index, data in iter_archive_members(archive, indexes):
+        speaker_dir = PurePosixPath(index).parent
+        text = io.StringIO(data.decode("utf-8"), newline="")
+        for row in csv.reader(text, delimiter="\t"):
+            name, speaker, style = row[0], row[1], row[2]
+            if style in _DROP_STYLES:
+                dropped[style] = dropped.get(style, 0) + 1
+                continue
+            if style not in _EMOTION_MAP:
+                raise ValueError(
+                    f"Unknown style {style!r} in {index}. "
+                    f"Known: {sorted(_EMOTION_MAP)}; "
+                    f"dropped: {sorted(_DROP_STYLES)}"
                 )
+            member = (speaker_dir / style / name).as_posix()
+            if member not in members:
+                raise FileNotFoundError(f"Indexed recording is absent: {member}")
+            if name in seen:
+                raise ValueError(f"Duplicate recording name: {name}")
+            seen.add(name)
+            entries.append(
+                {
+                    "utt_id": f"talromur3-{Path(name).stem}",
+                    "source": member,
+                    "speaker": speaker,
+                    "label": _EMOTION_MAP[style],
+                }
+            )
     if dropped:
         logger.info(
             "Dropped %d recording(s) that carry no emotion (%s)",
@@ -195,7 +213,7 @@ def read_entries(source_root: Path) -> list[dict[str, str]]:
             ", ".join(f"{k}={v}" for k, v in sorted(dropped.items())),
         )
     if not entries:
-        raise FileNotFoundError(f"No Talromur 3 recordings under {recordings}")
+        raise FileNotFoundError(f"No Talromur 3 recordings in {archive}")
     logger.info(
         "Read %d utterance(s) from %d speaker(s)",
         len(entries),
@@ -228,16 +246,14 @@ def assign_splits(entries: list[dict[str, str]]) -> dict[str, str]:
     return {e["utt_id"]: split_of.get(e["speaker"], "train") for e in entries}
 
 
-def _convert(ffmpeg: str, source: str, wav: Path, sampling_rate: str) -> None:
-    """Convert one recording to mono WAV at ``sampling_rate`` unless it exists."""
-    if wav.is_file():
-        return
+def _convert(ffmpeg: str, data: bytes, wav: Path, sampling_rate: str) -> None:
+    """Convert one recording (file content) to mono WAV at ``sampling_rate``."""
     part = wav.with_suffix(wav.suffix + ".part")
     subprocess.run(
         [
             ffmpeg,
             "-i",
-            source,
+            "pipe:0",
             "-ac",
             "1",
             "-ar",
@@ -250,6 +266,7 @@ def _convert(ffmpeg: str, source: str, wav: Path, sampling_rate: str) -> None:
             "error",
             str(part),
         ],
+        input=data,
         check=True,
     )
     part.replace(wav)
@@ -269,9 +286,9 @@ class Talromur3Builder(DatasetBuilder):
         source_dir: str | Path | None = None,
         **_kwargs,
     ) -> bool:
-        """Check whether the recordings are reachable."""
+        """Check whether the corpus archive is reachable."""
         try:
-            resolve_source_root(Path(recipe_dir).resolve(), source_dir)
+            resolve_source_archive(Path(recipe_dir).resolve(), source_dir)
         except FileNotFoundError:
             return False
         return True
@@ -282,7 +299,10 @@ class Talromur3Builder(DatasetBuilder):
         source_dir: str | Path | None = None,
         **_kwargs,
     ) -> None:
-        """Download and unpack the corpus unless it is already available.
+        """Download the corpus archive unless it is already available.
+
+        The archive is kept as published; `build()` reads the recordings from
+        it without extracting them.
 
         Args:
             recipe_dir: Recipe directory, used to resolve relative locations.
@@ -290,7 +310,8 @@ class Talromur3Builder(DatasetBuilder):
                 variable and the recipe-local download directory.
 
         Raises:
-            FileNotFoundError: If the tree is still incomplete afterwards.
+            FileNotFoundError: If the archive is still missing afterwards.
+            ValueError: If the archive fails its checksum.
         """
         recipe_root = Path(recipe_dir).resolve()
         if self.is_source_prepared(recipe_dir, source_dir):
@@ -299,7 +320,7 @@ class Talromur3Builder(DatasetBuilder):
 
         destination = next(iter_source_candidates(recipe_root, source_dir))
         _download_source(destination)
-        resolve_source_root(recipe_root, source_dir)
+        resolve_source_archive(recipe_root, source_dir)
 
     def is_built(self, recipe_dir: str | Path, **_kwargs) -> bool:
         """Check whether every split manifest already exists."""
@@ -326,7 +347,7 @@ class Talromur3Builder(DatasetBuilder):
             subprocess.CalledProcessError: If a resample fails.
         """
         recipe_root = Path(recipe_dir).resolve()
-        source_root = resolve_source_root(recipe_root, source_dir)
+        archive = resolve_source_archive(recipe_root, source_dir)
         data_root = resolve_data_root(recipe_root)
 
         ffmpeg = shutil.which("ffmpeg")
@@ -339,21 +360,31 @@ class Talromur3Builder(DatasetBuilder):
         wav_dir.mkdir(parents=True, exist_ok=True)
         sampling_rate = str(_CFG["sampling_rate"])
 
-        entries = read_entries(source_root)
+        _verify_md5(archive)
+        entries = read_entries(archive)
         assignment = assign_splits(entries)
 
-        with ThreadPoolExecutor(max_workers=int(_CFG["build_workers"])) as pool:
-            list(
-                pool.map(
-                    lambda e: _convert(
-                        ffmpeg,
-                        e["source"],
-                        wav_dir / f"{e['utt_id']}.wav",
-                        sampling_rate,
-                    ),
-                    entries,
-                )
-            )
+        by_member = {entry["source"]: entry for entry in entries}
+        pending = [
+            name
+            for name, entry in by_member.items()
+            if not (wav_dir / f"{entry['utt_id']}.wav").is_file()
+        ]
+        logger.info("Converting %d recording(s) from %s", len(pending), archive.name)
+        # The archive is read once, in order; ffmpeg runs in `build_workers`
+        # threads, with a bounded number of recordings held in memory.
+        workers = int(_CFG["build_workers"])
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            running: set = set()
+            for name, data in iter_archive_members(archive, pending):
+                if len(running) >= 2 * workers:
+                    done, running = wait(running, return_when=FIRST_COMPLETED)
+                    for future in done:
+                        future.result()
+                wav = wav_dir / f"{by_member[name]['utt_id']}.wav"
+                running.add(pool.submit(_convert, ffmpeg, data, wav, sampling_rate))
+            for future in running:
+                future.result()
 
         rows: dict[str, list[tuple[str, str, str]]] = {
             split: [] for split in _CFG["manifest_paths"]

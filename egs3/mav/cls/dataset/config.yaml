@@ -1,8 +1,10 @@
 builder:
   # Source layout ---------------------------------------------------------
-  # `Sounds/<actor>_<emotion>.wav` plus the tab-separated `Sounds.csv`
-  # (Filename, Actor_ID, Emotion, Sex, acoustic measures). The emotion is the
-  # intended (acted) one.
+  # The two published files are kept as they are: `Sounds.zip`, read without
+  # extracting it, holds `Sounds/<actor>_<emotion>.wav`; the tab-separated
+  # `Sounds.csv` lists Filename, Actor_ID, Emotion, Sex and acoustic measures.
+  # The emotion is the intended (acted) one. Point `MAV` at the directory
+  # holding both, or let the recipe download them into `<recipe_dir>/download`.
   source_env_var: MAV
   dataset_path: download
   audio_subdir: Sounds
@@ -14,9 +16,8 @@ builder:
   archive_name: Sounds.zip
   archive_md5: f4126daa6f624a9230bb0090dbd3d3c2
   table_md5: 69b499bd5f2bf65dee9b43d7eaf4fa32
-  # Fewer files means an interrupted extraction.
+  # Fewer wav files means a damaged download.
   expected_files: 90
-  remove_archive: true
 
   # Labels ----------------------------------------------------------------
   # The emotion in `Sounds.csv` to manifest label. `pain` and `pleasure` are

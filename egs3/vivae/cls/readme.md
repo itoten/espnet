@@ -73,13 +73,14 @@ short.
 Two environment variables control where the data lives. Both are optional and
 default to `download/` and `data/` under the recipe.
 
-- `VIVAE` — the directory holding the extracted audio, or where to download it to
+- `VIVAE` — the directory holding `VIVAE.zip` (kept as downloaded, not extracted), or where to download it to
 - `VIVAE_OUTPUT` — where the converted audio and manifests are written
 
 ## Download
 
 `prepare_source` downloads `VIVAE.zip` (93 MB) from Zenodo, checks it against the
-MD5 Zenodo lists, and extracts only the `full_set` WAV files. The corpus is
+MD5 Zenodo lists, and keeps it as it is; `create_dataset` reads only the
+`full_set` WAV files straight from the zip. The corpus is
 CC BY-NC 4.0 (non-commercial use only). Please cite Holz, N., Larrouy-Maestri, P.,
 & Poeppel, D. (2022), *Emotion* 22(1), 213–225.
 
@@ -104,11 +105,10 @@ depends on the network.
 
 | step | time |
 |---|---|
-| `prepare_source` (download of the 93 MB `VIVAE.zip` from Zenodo, MD5 check, extraction) | 2 min 24 s (a 30 GB download was running at the same time) |
+| `prepare_source` (download of the 93 MB `VIVAE.zip` from Zenodo, MD5 check; measured when it also extracted the files) | 2 min 24 s (a 30 GB download was running at the same time) |
 | `create_dataset remove_long_short prepare_labels` (conversion to 16 kHz, one file at a time) | 1 min 15 s (includes starting `pixi` and Python) |
 
-The extracted audio takes 85 MB and the converted data 33 MB. `prepare_source`
-deletes the zip after a successful extraction.
+The zip takes 93 MB and the converted data 33 MB.
 
 ## Core set
 

@@ -93,13 +93,16 @@ Cite the Mendeley record when using the data.
 Two environment variables control where the data lives. Both are optional and
 default to `download/` and `data/` under the recipe.
 
-- `BARI_EMOSPEECH` — the directory holding the extracted `BarishalAudio/`, or where to download it to
+- `BARI_EMOSPEECH` — the directory holding `BARI-EmoSpeech.zip` (kept as downloaded, not extracted), or where to download it to
 - `BARI_EMOSPEECH_OUTPUT` — where the converted audio and manifests are written
 
 ## Download
 
-`prepare_source` downloads `BARI-EmoSpeech.zip`, checks its SHA-256 and extracts the
-numbered recordings. Measured on one run: about 85 seconds for the download, check and extraction together (an earlier plain download took 2 minutes 45 seconds).
+`prepare_source` downloads `BARI-EmoSpeech.zip`, checks its SHA-256 and keeps it
+as it is; `create_dataset` reads the numbered recordings straight from the zip.
+Measured on one run (when the recipe still extracted the zip): about 85 seconds
+for the download, check and extraction together (an earlier plain download took
+2 minutes 45 seconds).
 `create_dataset`, `remove_long_short` and `prepare_labels` together took about 2
 minutes (the conversion to 16 kHz took 111 seconds).
 

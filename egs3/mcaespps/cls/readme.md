@@ -20,7 +20,7 @@ disagree. The recordings are 48 kHz mono, so `create_dataset` resamples them to
 Two environment variables control where the data lives. Both are optional and
 default to `download/` and `data/` under the recipe.
 
-- `MCAESPPS` — the directory holding the extracted emotion folders, or where to download them to
+- `MCAESPPS` — the directory holding the seven per-emotion zip files (kept as downloaded, not extracted), or where to download them to
 - `MCAESPPS_OUTPUT` — where the resampled audio and manifests are written
 
 ## The data
@@ -70,8 +70,9 @@ How these were counted: the emotion folder each file is in (the digit in the fil
 ## Download
 
 `prepare_source` downloads the seven per-emotion zip files (640 MB) from
-[OSF](https://osf.io/9jyzc/), checks each against the MD5 OSF lists, and
-extracts the WAV files. The corpus is CC BY-NC 4.0.
+[OSF](https://osf.io/9jyzc/), checks each against the MD5 OSF lists, and keeps
+them as they are; `create_dataset` reads the WAV files straight from the zips.
+The corpus is CC BY-NC 4.0.
 
 ## Splits
 

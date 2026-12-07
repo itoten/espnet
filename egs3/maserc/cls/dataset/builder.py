@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import logging
 import os
 import re
 import shutil
 import subprocess
 import urllib.request
-import zipfile
 from importlib import resources
 from pathlib import Path
 from random import Random
@@ -18,6 +18,7 @@ from typing import Iterator
 import soundfile as sf
 
 from espnet3.components.data.dataset_builder import DatasetBuilder
+from espnet3.utils.archive_utils import iter_archive_members, list_archive_members
 from espnet3.utils.config_utils import load_config_with_defaults
 
 logger = logging.getLogger(__name__)
@@ -45,14 +46,14 @@ _EMOTION_MAP = {str(k): str(v) for k, v in _CFG["emotion_map"].items()}
 def iter_source_candidates(
     recipe_root: Path, source_dir: str | Path | None = None
 ) -> Iterator[Path]:
-    """Yield the directories that may hold the MaSERC source tree, in order.
+    """Yield the directories that may hold the MaSERC archive, in order.
 
     Args:
         recipe_root: Resolved recipe directory.
         source_dir: Explicit location, tried first when given.
 
     Yields:
-        Path: Candidate corpus roots, most specific first.
+        Path: Candidate directories for ``archive_name``.
     """
     if source_dir:
         yield Path(source_dir).expanduser()
@@ -62,38 +63,33 @@ def iter_source_candidates(
     yield recipe_root / _CFG["dataset_path"]
 
 
-def resolve_source_root(
+def resolve_source_archive(
     recipe_root: Path, source_dir: str | Path | None = None
 ) -> Path:
-    """Return the first candidate holding every MaSERC recording.
-
-    Recordings are searched recursively, since they sit in a single
-    `Entire Marathi Dataset Corpus/` directory.
+    """Return the first candidate directory's copy of the corpus archive.
 
     Args:
         recipe_root: Resolved recipe directory.
         source_dir: Explicit location, tried first when given.
 
     Returns:
-        Path: Corpus root with the ``.wav`` files somewhere below it.
+        Path: The archive as published (``archive_name``).
 
     Raises:
-        FileNotFoundError: If no candidate holds ``expected_files`` recordings.
+        FileNotFoundError: If no candidate holds the archive.
     """
+    archive_name = str(_CFG["archive_name"])
     checked = []
     for candidate in iter_source_candidates(recipe_root, source_dir):
-        if (
-            candidate.is_dir()
-            and sum(1 for _ in candidate.rglob("*.wav")) >= _CFG["expected_files"]
-        ):
-            return candidate
-        checked.append(str(candidate))
+        archive = candidate / archive_name
+        if archive.is_file():
+            return archive
+        checked.append(str(archive))
     raise FileNotFoundError(
-        "Complete MaSERC audio not found. Checked:\n  "
+        "MaSERC archive not found. Checked:\n  "
         + "\n  ".join(checked)
-        + f"\nSet ${_CFG['source_env_var']} to a directory holding the extracted "
-        "`Entire Marathi Dataset Corpus/` directory, or let `prepare_source` "
-        "download it from Mendeley Data."
+        + f"\nSet ${_CFG['source_env_var']} to the directory holding "
+        f"{archive_name}, or let `prepare_source` download it."
     )
 
 
@@ -112,30 +108,6 @@ def resolve_data_root(recipe_root: Path) -> Path:
     return recipe_root / _CFG["data_path"]
 
 
-def _extract_wavs(archive: Path, destination: Path) -> None:
-    """Extract the WAV files of the archive into ``destination``.
-
-    Args:
-        archive: ``.zip`` archive to read.
-        destination: Directory to extract into.
-
-    Raises:
-        zipfile.BadZipFile: If the archive is invalid.
-        ValueError: If a member would be written outside ``destination``.
-    """
-    logger.info("Extracting %s", archive.name)
-    root = destination.resolve()
-    with zipfile.ZipFile(archive) as zf:
-        for member in zf.namelist():
-            if not member.lower().endswith(".wav"):
-                continue
-            if member.startswith("__MACOSX/"):
-                continue
-            if not (root / member).resolve().is_relative_to(root):
-                raise ValueError(f"Unsafe path in archive: {member}")
-            zf.extract(member, destination)
-
-
 def _fetch(url: str, path: Path) -> None:
     """Stream ``url`` to ``path``.
 
@@ -147,15 +119,26 @@ def _fetch(url: str, path: Path) -> None:
         shutil.copyfileobj(response, fh, length=1 << 20)
 
 
+def _verify_sha256(archive: Path) -> None:
+    """Check the archive against ``archive_sha256``.
+
+    Raises:
+        ValueError: If the SHA-256 digest does not match.
+    """
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    if digest != str(_CFG["archive_sha256"]):
+        raise ValueError(f"SHA-256 mismatch for {archive.name}: {digest}")
+
+
 def _download_source(destination: Path) -> None:
-    """Fetch the archive and unpack its WAV files.
+    """Fetch and verify the archive, keeping it as published.
 
     Args:
-        destination: Directory to unpack into.
+        destination: Directory to store the archive in.
 
     Raises:
         urllib.error.URLError: If the download fails.
-        zipfile.BadZipFile: If the archive cannot be extracted.
+        ValueError: If the SHA-256 digest does not match.
     """
     destination.mkdir(parents=True, exist_ok=True)
     archive_name = str(_CFG["archive_name"])
@@ -164,13 +147,8 @@ def _download_source(destination: Path) -> None:
     archive_path = destination / archive_name
     part = archive_path.with_suffix(archive_path.suffix + ".part")
     _fetch(url, part)
-    digest = hashlib.sha256(part.read_bytes()).hexdigest()
-    if digest != str(_CFG["archive_sha256"]):
-        raise ValueError(f"SHA-256 mismatch for {archive_name}: {digest}")
+    _verify_sha256(part)
     part.rename(archive_path)
-    _extract_wavs(archive_path, destination)
-    if _CFG.get("remove_archive", False):
-        archive_path.unlink(missing_ok=True)
 
 
 def _parse_name(wav: Path) -> tuple[str, str, str]:
@@ -190,58 +168,78 @@ def _parse_name(wav: Path) -> tuple[str, str, str]:
     return f"{series}{session['number']}", _EMOTION_MAP[emotion], fields["take"]
 
 
-def read_entries(source_root: Path) -> list[dict[str, str]]:
+def read_entries(archive: Path) -> list[dict[str, str]]:
     """Collect the usable recordings, taking the label from the file name.
 
     Empty files are skipped. Files with identical audio are collapsed to the
     first by name, or all dropped when their name labels disagree.
 
     Args:
-        source_root: Corpus root with the recordings somewhere below it.
+        archive: Corpus archive.
 
     Returns:
-        list[dict[str, str]]: Keys ``utt_id``, ``source``, ``group`` and
-        ``label``. ``group`` is the session (series and number) in the name.
+        list[dict[str, str]]: Keys ``utt_id``, ``source`` (member name),
+        ``group`` and ``label``. ``group`` is the session (series and number)
+        in the name.
 
     Raises:
         ValueError: If a file name cannot be parsed or names an unknown emotion.
-        FileNotFoundError: If no recording is found.
+        FileNotFoundError: If the archive holds fewer than ``expected_files``
+            recordings.
     """
+    members = sorted(
+        (
+            name
+            for name in list_archive_members(archive)
+            if name.endswith(".wav") and not name.startswith("__MACOSX/")
+        ),
+        key=lambda name: name.split("/"),
+    )
+    if len(members) < int(_CFG["expected_files"]):
+        raise FileNotFoundError(
+            f"{archive} holds {len(members)} wav file(s); expected "
+            f"{_CFG['expected_files']}. Download it again."
+        )
+    # Frame count and SHA-256 of each recording, read in one pass.
+    probes = {
+        name: (sf.info(io.BytesIO(data)).frames, hashlib.sha256(data).hexdigest())
+        for name, data in iter_archive_members(archive, members)
+    }
     parsed = []
     empty = 0
-    for wav in sorted(source_root.rglob("*.wav")):
-        group, label, _take = _parse_name(wav)
-        if sf.info(str(wav)).frames == 0:
+    for name in members:
+        group, label, _take = _parse_name(Path(name))
+        frames, digest = probes[name]
+        if frames == 0:
             empty += 1
             continue
-        digest = hashlib.sha256(wav.read_bytes()).hexdigest()
-        parsed.append((wav, group, label, digest))
+        parsed.append((name, group, label, digest))
 
-    by_digest: dict[str, list[tuple[Path, str, str, str]]] = {}
+    by_digest: dict[str, list[tuple[str, str, str, str]]] = {}
     for item in parsed:
         by_digest.setdefault(item[3], []).append(item)
     entries = []
     n_dup = n_conflict = 0
     counter: dict[tuple[str, str], int] = {}
-    for wav, group, label, digest in parsed:
+    for name, group, label, digest in parsed:
         same = by_digest[digest]
         if len({item[2] for item in same}) > 1:
             n_conflict += 1
             continue
-        if _CFG["exclude_duplicates"] and same[0][0] != wav:
+        if _CFG["exclude_duplicates"] and same[0][0] != name:
             n_dup += 1
             continue
         take = counter[(group, label)] = counter.get((group, label), 0) + 1
         entries.append(
             {
                 "utt_id": f"maserc-{group}-{label}-{take}",
-                "source": str(wav),
+                "source": name,
                 "group": group,
                 "label": label,
             }
         )
     if not entries:
-        raise FileNotFoundError(f"No MaSERC audio under {source_root}")
+        raise FileNotFoundError(f"No MaSERC audio in {archive}")
     logger.info(
         "Read %d utterance(s) in %d session(s); skipped %d empty, %d duplicate "
         "and %d label-conflicting duplicate file(s)",
@@ -316,9 +314,9 @@ class MasercBuilder(DatasetBuilder):
         source_dir: str | Path | None = None,
         **_kwargs,
     ) -> bool:
-        """Check whether a MaSERC source tree is reachable."""
+        """Check whether the MaSERC archive is reachable."""
         try:
-            resolve_source_root(Path(recipe_dir).resolve(), source_dir)
+            resolve_source_archive(Path(recipe_dir).resolve(), source_dir)
         except FileNotFoundError:
             return False
         return True
@@ -329,7 +327,10 @@ class MasercBuilder(DatasetBuilder):
         source_dir: str | Path | None = None,
         **_kwargs,
     ) -> None:
-        """Download and unpack the corpus unless it is already available.
+        """Download the corpus archive unless it is already available.
+
+        The archive is kept as published; `build()` reads the recordings from
+        it without extracting them.
 
         Args:
             recipe_dir: Recipe directory, used to resolve relative locations.
@@ -337,7 +338,7 @@ class MasercBuilder(DatasetBuilder):
                 variable and the recipe-local download directory.
 
         Raises:
-            FileNotFoundError: If the tree is still incomplete afterwards.
+            FileNotFoundError: If the archive is still missing afterwards.
         """
         recipe_root = Path(recipe_dir).resolve()
         if self.is_source_prepared(recipe_dir, source_dir):
@@ -346,7 +347,7 @@ class MasercBuilder(DatasetBuilder):
 
         destination = next(iter_source_candidates(recipe_root, source_dir))
         _download_source(destination)
-        resolve_source_root(recipe_root, source_dir)
+        resolve_source_archive(recipe_root, source_dir)
 
     def is_built(self, recipe_dir: str | Path, **_kwargs) -> bool:
         """Check whether every split manifest already exists."""
@@ -373,7 +374,7 @@ class MasercBuilder(DatasetBuilder):
             subprocess.CalledProcessError: If a resample fails.
         """
         recipe_root = Path(recipe_dir).resolve()
-        source_root = resolve_source_root(recipe_root, source_dir)
+        archive = resolve_source_archive(recipe_root, source_dir)
         data_root = resolve_data_root(recipe_root)
 
         ffmpeg = shutil.which("ffmpeg")
@@ -386,36 +387,47 @@ class MasercBuilder(DatasetBuilder):
         wav_dir.mkdir(parents=True, exist_ok=True)
         sampling_rate = str(_CFG["sampling_rate"])
 
-        entries = read_entries(source_root)
+        _verify_sha256(archive)
+        entries = read_entries(archive)
         assignment = assign_splits(entries)
+
+        by_member = {entry["source"]: entry for entry in entries}
+        pending = [
+            name
+            for name, entry in by_member.items()
+            if not (wav_dir / f"{entry['utt_id']}.wav").is_file()
+        ]
+        logger.info("Converting %d recording(s) from %s", len(pending), archive.name)
+        for name, data in iter_archive_members(archive, pending):
+            wav = wav_dir / f"{by_member[name]['utt_id']}.wav"
+            part = wav.with_suffix(wav.suffix + ".part")
+            subprocess.run(
+                [
+                    ffmpeg,
+                    "-i",
+                    "pipe:0",
+                    "-ac",
+                    "1",
+                    "-ar",
+                    sampling_rate,
+                    "-f",
+                    "wav",
+                    "-y",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    str(part),
+                ],
+                input=data,
+                check=True,
+            )
+            part.replace(wav)
 
         rows: dict[str, list[tuple[str, str, str]]] = {
             split: [] for split in _CFG["manifest_paths"]
         }
         for entry in entries:
             wav = wav_dir / f"{entry['utt_id']}.wav"
-            if not wav.is_file():
-                part = wav.with_suffix(wav.suffix + ".part")
-                subprocess.run(
-                    [
-                        ffmpeg,
-                        "-i",
-                        entry["source"],
-                        "-ac",
-                        "1",
-                        "-ar",
-                        sampling_rate,
-                        "-f",
-                        "wav",
-                        "-y",
-                        "-hide_banner",
-                        "-loglevel",
-                        "error",
-                        str(part),
-                    ],
-                    check=True,
-                )
-                part.replace(wav)
             rows[assignment[entry["utt_id"]]].append(
                 (entry["utt_id"], str(wav.resolve()), entry["label"])
             )

@@ -1,15 +1,18 @@
 builder:
   # Source layout ---------------------------------------------------------
-  # `albemo/recordings/<speaker>/<emotion>/sentence_<n>.wav`, where the emotion
-  # folder is a transliterated Albanian emotion word.
+  # The published zip is kept as it is and read without extracting it. Its
+  # recordings are `albemo/recordings/<speaker>/<emotion>/sentence_<n>.wav`,
+  # where the emotion folder is a transliterated Albanian emotion word. Point
+  # `ALBEMO` at the directory holding `archive_name`, or let the recipe download
+  # it into `<recipe_dir>/download`.
   source_env_var: ALBEMO
   dataset_path: download
 
   # Download --------------------------------------------------------------
-  # Zenodo record 21638085, CC BY 4.0.
+  # Zenodo record 21638085, CC BY 4.0. The md5 is the one the record lists.
   base_url: https://zenodo.org/api/records/21638085/files
   archive_name: albemo-v1.0.zip
-  remove_archive: true
+  archive_md5: e574cf7d2701da3b8e9b8bd8c8d153aa
 
   # Labels ----------------------------------------------------------------
   # Emotion folder name (ASCII transliteration of the Albanian word) to

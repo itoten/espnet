@@ -20,7 +20,7 @@ dialect field and is still read.
 Environment variables (both optional; defaults are `download/` and `data/` under the
 recipe):
 
-- `SITB_OSED` — the directory holding the extracted `Actor_*` directories, or where to download them to
+- `SITB_OSED` — the directory holding `SITB-OSED.zip` (kept as downloaded, not extracted), or where to download it to
 - `SITB_OSED_OUTPUT` — where the converted audio and manifests are written
 
 ## The data
@@ -66,9 +66,10 @@ How these were counted: the second field of the file name `<prefix><sample>-<emo
 ## Download
 
 `prepare_source` downloads `SITB-OSED.zip` (4.9 GB, md5-checked) from
-[Zenodo](https://zenodo.org/records/16210020) and extracts the wav files. The
-download time was not measured. With the archive already extracted, `create_dataset`
-took 11 minutes 1 second and `remove_long_short` 17 seconds.
+[Zenodo](https://zenodo.org/records/16210020) and keeps it as it is;
+`create_dataset` reads the wav files straight from the zip. The download time
+was not measured. When the recipe still read an extracted copy,
+`create_dataset` took 11 minutes 1 second and `remove_long_short` 17 seconds.
 
 ## Splits
 

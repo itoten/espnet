@@ -1,5 +1,7 @@
 builder:
   # Source layout ---------------------------------------------------------
+  # The Kaggle zip is kept as it is and read without extracting it. Point
+  # `SES_ED` at the directory holding `archive_name`. Its recordings are
   # `SES-ED/<speaker 1-53>_<sentence>_<emotion>_ENG.wav` (e.g. `10_DFA_ANG_ENG.wav`).
   source_env_var: SES_ED
   dataset_path: download
@@ -7,11 +9,12 @@ builder:
   # Source ----------------------------------------------------------------
   # Kaggle (free account). `prepare_source` fetches it with the Kaggle CLI,
   # which needs an API token (~/.kaggle/access_token or $KAGGLE_API_TOKEN),
-  # as jlcorpus/cls does.
+  # as jlcorpus/cls does. A zip fetched by hand also works: put it, unextracted,
+  # into `$SES_ED` under the name the Kaggle CLI gives it (`archive_name`).
   kaggle_url: https://www.kaggle.com/datasets/angeluxarmenta/ses-ed
   kaggle_dataset: angeluxarmenta/ses-ed
-  remove_archive: true
-  # Fewer files means an incomplete extraction.
+  archive_name: ses-ed.zip
+  # Fewer wav files means a damaged download.
   expected_files: 1586
 
   # Labels ----------------------------------------------------------------

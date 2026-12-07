@@ -85,14 +85,15 @@ Kaggle: Apache 2.0. The required citation was not checked; see the Kaggle page.
 
 `prepare_source` downloads the zip with the Kaggle CLI (`kaggle`, which needs an
 API token from https://www.kaggle.com/settings/api in `~/.kaggle/access_token` or
-`$KAGGLE_API_TOKEN`), extracts it into `$BASER` and deletes the zip, as
-`egs3/jlcorpus/cls` does. A zip downloaded by hand also works: extract it into
-`$BASER` so that `BASER_DATASET/` holds the 750 wav files.
+`$KAGGLE_API_TOKEN`), as `egs3/jlcorpus/cls` does, and keeps it as Kaggle
+delivers it (`baser-dataset.zip`, not extracted); `create_dataset` reads the 750
+wav files under `BASER_DATASET/` straight from the zip. A zip downloaded by hand
+also works: put it, unextracted, into `$BASER` as `baser-dataset.zip`.
 
 Two environment variables control where the data lives. Both are optional and
 default to `download/` and `data/` under the recipe.
 
-- `BASER` — the directory holding `BASER_DATASET/`
+- `BASER` — the directory holding `baser-dataset.zip` (kept as downloaded, not extracted), or where to download it to
 - `BASER_OUTPUT` — where the converted audio and manifests are written
 
 ## Download

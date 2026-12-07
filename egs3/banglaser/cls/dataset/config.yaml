@@ -1,18 +1,23 @@
 builder:
   # Source layout ---------------------------------------------------------
-  # `Actor NN/` folders of `<mode>-<type>-<emotion>-<intensity>-<statement>-
-  # <repetition>-<actor>.wav`, below the extracted archive's own top folder.
+  # The published zip is kept as it is and read without extracting it. Its
+  # recordings are `t9h6p943xy-5/BanglaSER/Actor NN/<mode>-<type>-<emotion>-
+  # <intensity>-<statement>-<repetition>-<actor>.wav`. Point `BANGLASER` at the
+  # directory holding `archive_name`, or let the recipe download it into
+  # `<recipe_dir>/download`.
   source_env_var: BANGLASER
   dataset_path: download
 
   # Download --------------------------------------------------------------
   # Mendeley Data t9h6p943xy version 5, CC BY 4.0. Mendeley publishes no
-  # checksum for the archive it builds on request.
+  # checksum for the archive it builds on request, so its byte size (as served
+  # on 2026-12-07) is checked. The download URL redirects to a file named
+  # `t9h6p943xy-5.zip`, the name kept here.
   archive_url: https://data.mendeley.com/public-api/zip/t9h6p943xy/download/5
-  archive_name: BanglaSER.zip
-  # 34 actors; fewer files means an interrupted extraction.
+  archive_name: t9h6p943xy-5.zip
+  archive_bytes: 445824723
+  # 34 actors; fewer files means a damaged download.
   expected_files: 1467
-  remove_archive: true
 
   # Labels ----------------------------------------------------------------
   # The file name's emotion code to manifest label.

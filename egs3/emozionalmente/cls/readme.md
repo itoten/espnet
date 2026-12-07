@@ -8,8 +8,11 @@ spelling is `anger`/`joy`/`neutrality`/`sadness`).
 
 [Emozionalmente](https://doi.org/10.5281/zenodo.12616095) is 6,902 Italian
 utterances crowdsourced from 431 non-professional actors, already 16 kHz
-mono WAV. `EMOZIONALMENTE` points at an existing corpus tree, or where to
-download it to; the Zenodo archive is checked against its published MD5.
+mono WAV. `EMOZIONALMENTE` points at the directory holding the published
+`emozionalmente.zip` (kept as downloaded, not extracted), or where to download
+it to; the Zenodo archive is checked against its published MD5.
+`create_dataset` copies the recordings out of the zip unchanged (no
+re-encoding) into `EMOZIONALMENTE_OUTPUT`.
 
 The corpus publishes a speaker-independent train/dev/test split, stratified
 by emotion, gender and age, and this recipe reads it from

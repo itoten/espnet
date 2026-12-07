@@ -29,14 +29,15 @@ does not match the emotion heard (`disgust` for P_02, P_05, P_07, P_10 and P_26,
 Two environment variables control where the data lives. Both are optional and
 default to `download/` and `data/` under the recipe.
 
-- `UFTBESD` — the directory holding `UFTBESD_Metadata.csv` and the extracted wav files, or where to download them to
+- `UFTBESD` — the directory holding `UFTBESD_Metadata.csv` and `UFTBESD.zip` (kept as downloaded, not extracted), or where to download them to
 - `UFTBESD_OUTPUT` — where the converted audio and manifests are written
 
 ## Download
 
 `prepare_source` downloads `UFTBESD.zip` (244 MB) and the metadata CSV from
 [Mendeley Data](https://data.mendeley.com/datasets/h3f8pjbw73) (version 4,
-SHA-256 checked) and extracts the wav files. Mendeley rejects the default Python
+SHA-256 checked) and keeps them as they are; `create_dataset` reads the wav files
+straight from the zip. Mendeley rejects the default Python
 user agent, so the recipe sends its own. Measured on one run: about 7 minutes to
 download; `create_dataset`, `remove_long_short` and `prepare_labels` together
 took about 96 seconds.

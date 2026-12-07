@@ -37,7 +37,7 @@ called more than once.
 Two environment variables control where the data lives. Both are optional and
 default to `download/` and `data/` under the recipe.
 
-- `LEGOV2` — the directory holding the extracted `LEGOv2/` directory, or where to download it to
+- `LEGOV2` — the directory holding `LEGOv2.zip` (kept as downloaded and not extracted), or where to download it to
 - `LEGOV2_OUTPUT` — where the converted audio and manifests are written
 
 ## The data
@@ -86,10 +86,12 @@ How these were counted: the `EmotionalState` column of `interactions.csv` for th
 
 `prepare_source` downloads `LEGOv2.zip` (1.19 GB, no login) from
 `https://data.ds.uni-bamberg.de/LEGO/LEGOv2.zip`, checks its SHA-256 (computed
-from the file; the university publishes no checksum) and extracts the csv, the
-licence and the wav files. The download took about 12 minutes on one run. Then
+from the file; the university publishes no checksum) and keeps it as
+downloaded; `create_dataset` reads the csv and the wav files straight from the
+zip, without extracting it. The download took about 12 minutes on one run. Then
 `create_dataset`, `remove_long_short` and `prepare_labels` took 3 minutes 36
-seconds including extraction and the SHA-256 check.
+seconds including extraction and the SHA-256 check (measured when the recipe
+still extracted the zip).
 
 ## Licence and citation
 

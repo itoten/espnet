@@ -3,8 +3,7 @@ builder:
   # `Audio.tar` of the Hugging Face dataset holds `Audio/json/<group>/.../
   # <utterance>.json` (labels) and `Audio/wav/<group>/.../<utterance>.wav`.
   # It is kept as downloaded and read in place (it is not compressed, so each
-  # file is read at its offset); nothing is extracted. A directory holding an
-  # already extracted `Audio` folder instead is read as well.
+  # file is read at its offset); nothing is extracted.
   # The label is `emotion_result` of the audio-only annotation: five annotators
   # who only listened, each with a confidence, combined by the authors.
   source_env_var: EMOTIONTALK

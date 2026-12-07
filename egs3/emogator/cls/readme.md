@@ -127,13 +127,14 @@ counting the mp3 files.
 Two environment variables control where the data lives. Both are optional and
 default to `download/` and `data/` under the recipe.
 
-- `EMOGATOR` — a directory holding the `data/mp3/` files (anywhere below it), or where to download them to
+- `EMOGATOR` — the directory holding `EmoGator.tar.gz` (the commit's tarball, kept as downloaded, not extracted), or where to download it to
 - `EMOGATOR_OUTPUT` — where the converted audio and manifests are written
 
 ## Download
 
-`prepare_source` downloads the tarball and extracts the mp3 files. Measured on one
-run: about 30 seconds to download. `create_dataset` (mp3 to 16 kHz wav, 8 threads)
+`prepare_source` downloads the tarball and keeps it as it is; `create_dataset`
+reads the mp3 files straight from it. Measured on one run: about 30 seconds to
+download. `create_dataset` (mp3 to 16 kHz wav, 8 threads)
 took about 203 seconds, `remove_long_short` 18 seconds and `prepare_labels` under 1
 second.
 

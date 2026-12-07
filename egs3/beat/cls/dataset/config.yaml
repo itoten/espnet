@@ -1,6 +1,8 @@
 builder:
   # Source layout ---------------------------------------------------------
-  # The Hugging Face snapshot holds
+  # The downloaded files (about 5,800) are kept packed in one uncompressed tar
+  # (`archive_name`) and read from it without extracting. Its members are
+  # named by their repository path,
   # `beat_english_v0.2.1/beat_english_v0.2.1/<speaker id>/<stem>.<ext>`, with
   # <stem> = `<speaker id>_<name>_<type>_<index>_<index>` (e.g.
   # `1_wayne_0_65_65`). Per recording the builder needs three files:
@@ -8,16 +10,16 @@ builder:
   #   <stem>.TextGrid  word and phone alignment (tiers `words` and `phones`)
   #   <stem>.csv       one line `<label>,<start>,<end>,<duration>,<label id>`,
   #                    e.g. `01_happiness,0.0,62.0,62.0,1`
-  # The source root may be the snapshot directory or the inner
-  # `release_subdir` itself. Recordings missing one of the three files, or
-  # lying in another speaker's folder (the release has a stray
-  # `21/1_wayne_0_103_103.wav`), are skipped and counted in the log.
+  # Recordings missing one of the three files, or lying in another speaker's
+  # folder (the release has a stray `21/1_wayne_0_103_103.wav`), are skipped
+  # and counted in the log.
   source_env_var: BEAT
   dataset_path: download
+  archive_name: beat_001.tar
   release_subdir: beat_english_v0.2.1/beat_english_v0.2.1
   stem_re: "^(?P<speaker>\\d+)_(?P<name>[a-z]+)_(?P<type>\\d+)_(?P<index>\\d+)_(?P=index)$"
   # Recordings with all three files in the pinned revision (from the file
-  # listing). `is_source_prepared` requires this many complete recordings.
+  # listing). `build` requires this many complete recordings in the archive.
   expected_recordings: 1945
 
   # Download --------------------------------------------------------------
@@ -27,6 +29,8 @@ builder:
   # capture (`.bvh`, about 60 GB), the facial blendshapes (`.json`, about
   # 15 GB) and the gesture annotations (`.txt`) are not needed and are left
   # out. Download size about 9 GB (wav 8.75 GB, TextGrid 0.2 GB).
+  # `prepare_source` downloads them into a staging folder, packs them into
+  # `archive_name` and removes the folder.
   hf_repo: haiyangliu0/BEAT
   hf_revision: 604f5eca9d8dc2e1b8c3ed21045f9e24a7b6d3ff
   allow_patterns:

@@ -18,7 +18,7 @@ The label comes from the letter after the actor code in the file name,
 Two environment variables control where the data lives. Both are optional and
 default to `download/` and `data/` under the recipe.
 
-- `EMOUERJ` — the directory holding the extracted `emoUERJ/` wav files, or where to download them to
+- `EMOUERJ` — the directory holding `emoUERJ.zip` (kept as downloaded, not extracted), or where to download it to
 - `EMOUERJ_OUTPUT` — where the converted audio and manifests are written
 
 ## The data
@@ -61,7 +61,8 @@ How these were counted: the letter after the actor code in `<m|w><actor><emotion
 ## Download
 
 `prepare_source` downloads `emoUERJ.zip` (105 MB, md5-checked) from
-[Zenodo](https://zenodo.org/records/5427549) and extracts the 377 wav files. Measured on one run: about 4.5 minutes to download;
+[Zenodo](https://zenodo.org/records/5427549) and keeps it as it is;
+`create_dataset` reads the 377 wav files straight from the zip. Measured on one run: about 4.5 minutes to download;
 `create_dataset`, `remove_long_short` and `prepare_labels` together took about 48 seconds.
 
 ## Splits

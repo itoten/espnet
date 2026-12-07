@@ -79,7 +79,7 @@ for. Training goes from 2,003 to 1,979 utterances.
 Environment variables (both optional; defaults are `download/` and `data/` under the
 recipe):
 
-- `ESERAVD` — the directory holding the extracted `E-SERAVD 1.2/` folder
+- `ESERAVD` — the directory holding the Kaggle zip (`e-seravd-speech-emotion-recognition-av-dataset.zip`, kept as downloaded and not extracted), or where to download it to
 - `ESERAVD_OUTPUT` — where the converted audio and manifests are written
 
 ## Download
@@ -87,11 +87,11 @@ recipe):
 `prepare_source` downloads the Kaggle dataset with the Kaggle CLI (`kaggle`, which
 needs an API token from https://www.kaggle.com/settings/api in
 `~/.kaggle/access_token` or `$KAGGLE_API_TOKEN`), as `egs3/jlcorpus/cls` does. The
-zip is about 6.4 GB because it also holds the video and two older releases, so only
-the `.wav` files of `E-SERAVD 1.2` are extracted into `$ESERAVD`
-(`extract_prefix` and `extract_suffix` in `dataset/config.yaml`), and the zip is
-deleted. A zip downloaded by hand also works: extract the same files and point
-`$ESERAVD` at the folder holding `E-SERAVD 1.2/`. On one run `create_dataset` took 130
+zip is about 6.4 GB because it also holds the video and two older releases; it is
+kept as downloaded, and `create_dataset` reads only the `.wav` files below
+`E-SERAVD 1.2/` straight from it, without extracting. A zip downloaded by hand
+from the web page also works once named
+`e-seravd-speech-emotion-recognition-av-dataset.zip` and placed in `$ESERAVD`. On one run `create_dataset` took 130
 seconds. The download time was not measured.
 
 ## Splits

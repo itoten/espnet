@@ -1,4 +1,4 @@
-"""SES-ED dataset builder (manually extracted Kaggle data)."""
+"""SES-ED dataset builder (Kaggle zip, read without extracting it)."""
 
 from __future__ import annotations
 
@@ -7,13 +7,13 @@ import os
 import re
 import shutil
 import subprocess
-import zipfile
 from importlib import resources
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from random import Random
 from typing import Iterator
 
 from espnet3.components.data.dataset_builder import DatasetBuilder
+from espnet3.utils.archive_utils import iter_archive_members, list_archive_members
 from espnet3.utils.config_utils import load_config_with_defaults
 
 logger = logging.getLogger(__name__)
@@ -32,14 +32,14 @@ _EMOTION_MAP = {str(k): str(v) for k, v in _CFG["emotion_map"].items()}
 def iter_source_candidates(
     recipe_root: Path, source_dir: str | Path | None = None
 ) -> Iterator[Path]:
-    """Yield the directories that may hold the extracted archive, in order.
+    """Yield the directories that may hold the Kaggle zip, in order.
 
     Args:
         recipe_root: Resolved recipe directory.
         source_dir: Explicit location, tried first when given.
 
     Yields:
-        Path: Candidate corpus roots, most specific first.
+        Path: Candidate directories for ``archive_name``.
     """
     if source_dir:
         yield Path(source_dir).expanduser()
@@ -49,37 +49,36 @@ def iter_source_candidates(
     yield recipe_root / _CFG["dataset_path"]
 
 
-def resolve_source_root(
+def resolve_source_archive(
     recipe_root: Path, source_dir: str | Path | None = None
 ) -> Path:
-    """Return the first candidate holding the full set of recordings.
+    """Return the first candidate directory's copy of the Kaggle zip.
 
     Args:
         recipe_root: Resolved recipe directory.
         source_dir: Explicit location, tried first when given.
 
     Returns:
-        Path: Directory holding at least ``expected_files`` recordings below it.
+        Path: The zip as Kaggle delivers it (``archive_name``).
 
     Raises:
-        FileNotFoundError: If no candidate qualifies.
+        FileNotFoundError: If no candidate holds the zip.
     """
+    archive_name = str(_CFG["archive_name"])
     checked = []
     for candidate in iter_source_candidates(recipe_root, source_dir):
-        if (
-            candidate.is_dir()
-            and len(list(_iter_wavs(candidate))) >= _CFG["expected_files"]
-        ):
-            return candidate
-        checked.append(str(candidate))
+        archive = candidate / archive_name
+        if archive.is_file():
+            return archive
+        checked.append(str(archive))
     raise FileNotFoundError(
-        "Complete SES-ED audio not found. Checked:\n  "
+        "SES-ED zip not found. Checked:\n  "
         + "\n  ".join(checked)
         + "\nLet `prepare_source` download it with the Kaggle CLI (an API token "
         "in ~/.kaggle/access_token or $KAGGLE_API_TOKEN), or download the "
-        f"archive from {_CFG['kaggle_url']} (a free Kaggle "
-        "account is needed), extract it, and set "
-        f"${_CFG['source_env_var']} to the extracted directory."
+        f"zip from {_CFG['kaggle_url']} (a free Kaggle account is needed) and "
+        f"set ${_CFG['source_env_var']} to the directory holding it, kept as "
+        f"downloaded under the name {archive_name}."
     )
 
 
@@ -104,28 +103,45 @@ FILENAME_RE = re.compile(
 )
 
 
-def _iter_wavs(root: Path) -> Iterator[Path]:
-    return iter(sorted(root.rglob("*.wav")))
+def _iter_wavs(archive: Path) -> Iterator[PurePosixPath]:
+    """Yield the zip's wav members (anywhere in it), sorted by path."""
+    return iter(
+        sorted(
+            (
+                PurePosixPath(name)
+                for name in list_archive_members(archive)
+                if name.endswith(".wav")
+            ),
+            key=lambda path: path.parts,
+        )
+    )
 
 
-def read_entries(source_root: Path) -> list[dict[str, str]]:
+def read_entries(archive: Path) -> list[dict[str, str]]:
     """Collect the recordings: speaker, sentence and emotion come from the name.
 
     Args:
-        source_root: Directory holding the ``.wav`` files somewhere below it.
+        archive: Kaggle zip holding the ``.wav`` files somewhere inside.
 
     Returns:
-        list[dict[str, str]]: Keys ``utt_id``, ``source``, ``group`` (the
-        speaker) and ``label``.
+        list[dict[str, str]]: Keys ``utt_id``, ``source`` (member name),
+        ``group`` (the speaker) and ``label``.
 
     Raises:
         ValueError: If a name does not parse, an emotion code is unknown, or two
             files map to the same utterance id.
-        FileNotFoundError: If no recording is found.
+        FileNotFoundError: If the zip holds fewer than ``expected_files``
+            recordings.
     """
+    wavs = list(_iter_wavs(archive))
+    if len(wavs) < int(_CFG["expected_files"]):
+        raise FileNotFoundError(
+            f"{archive} holds {len(wavs)} wav file(s); expected "
+            f"{_CFG['expected_files']}. Download it again."
+        )
     entries = []
-    seen: dict[str, Path] = {}
-    for wav in _iter_wavs(source_root):
+    seen: dict[str, PurePosixPath] = {}
+    for wav in wavs:
         fields = FILENAME_RE.match(wav.name)
         if fields is None:
             raise ValueError(f"Unexpected file name: {wav}")
@@ -150,7 +166,7 @@ def read_entries(source_root: Path) -> list[dict[str, str]]:
             }
         )
     if not entries:
-        raise FileNotFoundError(f"No SES-ED audio under {source_root}")
+        raise FileNotFoundError(f"No SES-ED audio in {archive}")
     logger.info(
         "Read %d utterance(s) from %d speaker(s)",
         len(entries),
@@ -190,19 +206,19 @@ def assign_splits(entries: list[dict[str, str]]) -> dict[str, str]:
 
 
 def _download_source(destination: Path) -> None:
-    """Fetch the corpus from Kaggle and unpack it into ``destination``.
+    """Fetch the corpus zip from Kaggle into ``destination``, keeping it as is.
 
     Kaggle is the only distribution point, so the Kaggle CLI and an API token
-    are required, as in ``egs3/jlcorpus/cls``.
+    are required, as in ``egs3/jlcorpus/cls``. The CLI writes into a staging
+    folder, so an interrupted download leaves no zip under the final name.
 
     Args:
-        destination: Directory to unpack into.
+        destination: Directory to store the zip in.
 
     Raises:
         RuntimeError: If the Kaggle CLI is missing.
         subprocess.CalledProcessError: If the download fails.
-        FileNotFoundError: If Kaggle wrote no archive.
-        zipfile.BadZipFile: If the archive cannot be extracted.
+        FileNotFoundError: If Kaggle wrote no ``archive_name``.
     """
     if shutil.which("kaggle") is None:
         raise RuntimeError(
@@ -212,52 +228,20 @@ def _download_source(destination: Path) -> None:
             "~/.kaggle/access_token or in $KAGGLE_API_TOKEN."
         )
     destination.mkdir(parents=True, exist_ok=True)
+    archive_name = str(_CFG["archive_name"])
+    staging = destination / f"{archive_name}.part"
+    staging.mkdir(exist_ok=True)
     dataset = str(_CFG["kaggle_dataset"])
     logger.info("Downloading %s from Kaggle", dataset)
     subprocess.run(
-        ["kaggle", "datasets", "download", "-d", dataset, "-p", str(destination)],
+        ["kaggle", "datasets", "download", "-d", dataset, "-p", str(staging)],
         check=True,
     )
-
-    archives = sorted(destination.glob("*.zip"))
-    if not archives:
-        raise FileNotFoundError(f"Kaggle wrote no archive into {destination}")
-    for archive in archives:
-        _extract_zip(archive, destination)
-        if _CFG.get("remove_archive", False):
-            archive.unlink(missing_ok=True)
-
-
-def _extract_zip(archive: Path, destination: Path) -> None:
-    """Extract one zip archive into ``destination``.
-
-    Only members starting with ``extract_prefix`` and ending with
-    ``extract_suffix`` (both optional in ``dataset/config.yaml``) are written.
-    Members are checked against the destination first: ``ZipFile.extractall``
-    does not reject absolute paths or ``..`` components on its own.
-
-    Args:
-        archive: Archive to read.
-        destination: Directory to extract into.
-
-    Raises:
-        ValueError: If a member would be written outside ``destination``.
-        zipfile.BadZipFile: If the archive is invalid.
-    """
-    prefix = str(_CFG.get("extract_prefix") or "")
-    suffix = str(_CFG.get("extract_suffix") or "").lower()
-    logger.info("Extracting %s", archive.name)
-    destination = destination.resolve()
-    with zipfile.ZipFile(archive) as zf:
-        members = [
-            name
-            for name in zf.namelist()
-            if name.startswith(prefix) and name.lower().endswith(suffix)
-        ]
-        for name in members:
-            if not (destination / name).resolve().is_relative_to(destination):
-                raise ValueError(f"{archive.name} escapes its destination: {name}")
-        zf.extractall(path=destination, members=members)
+    downloaded = staging / archive_name
+    if not downloaded.is_file():
+        raise FileNotFoundError(f"Kaggle wrote no {archive_name} into {staging}")
+    downloaded.rename(destination / archive_name)
+    staging.rmdir()
 
 
 class SesEdBuilder(DatasetBuilder):
@@ -274,9 +258,9 @@ class SesEdBuilder(DatasetBuilder):
         source_dir: str | Path | None = None,
         **_kwargs,
     ) -> bool:
-        """Check whether a SES-ED source tree is reachable."""
+        """Check whether the SES-ED zip is reachable."""
         try:
-            resolve_source_root(Path(recipe_dir).resolve(), source_dir)
+            resolve_source_archive(Path(recipe_dir).resolve(), source_dir)
         except FileNotFoundError:
             return False
         return True
@@ -287,7 +271,10 @@ class SesEdBuilder(DatasetBuilder):
         source_dir: str | Path | None = None,
         **_kwargs,
     ) -> None:
-        """Download and unpack the corpus unless it is already available.
+        """Download the corpus archive unless it is already available.
+
+        The archive is kept as published; `build()` reads the recordings from
+        it without extracting them.
 
         Args:
             recipe_dir: Recipe directory, used to resolve relative locations.
@@ -295,7 +282,7 @@ class SesEdBuilder(DatasetBuilder):
                 variable and the recipe-local download directory.
 
         Raises:
-            FileNotFoundError: If the tree is still incomplete afterwards.
+            FileNotFoundError: If the archive is still missing afterwards.
             RuntimeError: If the Kaggle CLI is missing.
         """
         recipe_root = Path(recipe_dir).resolve()
@@ -305,7 +292,7 @@ class SesEdBuilder(DatasetBuilder):
 
         destination = next(iter_source_candidates(recipe_root, source_dir))
         _download_source(destination)
-        resolve_source_root(recipe_root, source_dir)
+        resolve_source_archive(recipe_root, source_dir)
 
     def is_built(self, recipe_dir: str | Path, **_kwargs) -> bool:
         """Check whether every split manifest already exists."""
@@ -332,7 +319,7 @@ class SesEdBuilder(DatasetBuilder):
             subprocess.CalledProcessError: If a resample fails.
         """
         recipe_root = Path(recipe_dir).resolve()
-        source_root = resolve_source_root(recipe_root, source_dir)
+        archive = resolve_source_archive(recipe_root, source_dir)
         data_root = resolve_data_root(recipe_root)
 
         ffmpeg = shutil.which("ffmpeg")
@@ -345,36 +332,46 @@ class SesEdBuilder(DatasetBuilder):
         wav_dir.mkdir(parents=True, exist_ok=True)
         sampling_rate = str(_CFG["sampling_rate"])
 
-        entries = read_entries(source_root)
+        entries = read_entries(archive)
         assignment = assign_splits(entries)
+
+        by_member = {entry["source"]: entry for entry in entries}
+        pending = [
+            name
+            for name, entry in by_member.items()
+            if not (wav_dir / f"{entry['utt_id']}.wav").is_file()
+        ]
+        logger.info("Converting %d recording(s) from %s", len(pending), archive.name)
+        for name, data in iter_archive_members(archive, pending):
+            wav = wav_dir / f"{by_member[name]['utt_id']}.wav"
+            part = wav.with_suffix(wav.suffix + ".part")
+            subprocess.run(
+                [
+                    ffmpeg,
+                    "-i",
+                    "pipe:0",
+                    "-ac",
+                    "1",
+                    "-ar",
+                    sampling_rate,
+                    "-f",
+                    "wav",
+                    "-y",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    str(part),
+                ],
+                input=data,
+                check=True,
+            )
+            part.replace(wav)
 
         rows: dict[str, list[tuple[str, str, str]]] = {
             split: [] for split in _CFG["manifest_paths"]
         }
         for entry in entries:
             wav = wav_dir / f"{entry['utt_id']}.wav"
-            if not wav.is_file():
-                part = wav.with_suffix(wav.suffix + ".part")
-                subprocess.run(
-                    [
-                        ffmpeg,
-                        "-i",
-                        entry["source"],
-                        "-ac",
-                        "1",
-                        "-ar",
-                        sampling_rate,
-                        "-f",
-                        "wav",
-                        "-y",
-                        "-hide_banner",
-                        "-loglevel",
-                        "error",
-                        str(part),
-                    ],
-                    check=True,
-                )
-                part.replace(wav)
             rows[assignment[entry["utt_id"]]].append(
                 (entry["utt_id"], str(wav.resolve()), entry["label"])
             )

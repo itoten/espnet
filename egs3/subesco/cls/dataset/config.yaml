@@ -1,21 +1,21 @@
 builder:
   # Source layout ---------------------------------------------------------
-  # The corpus is one flat directory of 48 kHz mono WAV whose names carry
+  # The published archive is kept as it is and read without extracting it.
+  # Inside, the corpus is one flat directory of 48 kHz mono WAV whose names carry
   # everything: `<gender>_<speaker no>_<name>_S_<sentence>_<EMOTION>_<take>.wav`.
-  # No annotation file is read. Point `SUBESCO` at a directory holding the
-  # recordings, or let the recipe download into `<recipe_dir>/download`.
+  # No annotation file is read. Point `SUBESCO` at the directory holding
+  # `archive_name`, or let the recipe download it into `<recipe_dir>/download`.
   source_env_var: SUBESCO
   dataset_path: download
-  # The archive unpacks into this subdirectory; both layouts are accepted.
+  # The recordings sit at the archive's root or in this top-level folder.
   archive_subdir: SUBESCO
 
   # Download --------------------------------------------------------------
   # Zenodo record 4526477 (DOI 10.5281/zenodo.4526477), CC-BY-4.0. Zenodo
-  # publishes the checksum, so the archive is verified before it is unpacked.
+  # publishes the checksum, so the archive is verified before it is read.
   base_url: https://zenodo.org/api/records/4526477/files/
   archive_name: SUBESCO.zip
   archive_md5: 13d702cf944bf54d70d66bffc036ed7a
-  remove_archive: true
 
   # Labels ----------------------------------------------------------------
   # The corpus already writes the short forms the other recipes use, so this

@@ -32,7 +32,7 @@ used together, the same texts occur in both corpora.
 Three environment variables control where the data lives. The last two are optional
 and default to `download/` and `data/` under the recipe.
 
-- `SES_ED` — the directory holding the extracted `SES-ED/` wav files
+- `SES_ED` — the directory holding `ses-ed.zip` (kept as Kaggle delivers it, not extracted), or where to download it to
 - `SES_ED_OUTPUT` — where the converted audio and manifests are written
 
 ## The data
@@ -81,10 +81,11 @@ How these were counted: the emotion code of each file name. Hours per label are 
 `prepare_source` downloads the zip from
 [Kaggle](https://www.kaggle.com/datasets/angeluxarmenta/ses-ed) with the Kaggle CLI
 (`kaggle`, which needs an API token from https://www.kaggle.com/settings/api in
-`~/.kaggle/access_token` or `$KAGGLE_API_TOKEN`), unzips it into `$SES_ED` and
-deletes the zip, as `egs3/jlcorpus/cls` does. A zip downloaded by hand also works:
-unzip it and set `$SES_ED` to the directory that holds the `SES-ED/` folder (the wav
-files may be at any depth below it). Measured on one run:
+`~/.kaggle/access_token` or `$KAGGLE_API_TOKEN`), as `egs3/jlcorpus/cls` does, and
+keeps it as Kaggle delivers it (`ses-ed.zip`, not extracted); `create_dataset` reads
+the wav files straight from the zip (they may be at any depth inside it). A zip
+downloaded by hand also works: put it, unextracted, into `$SES_ED` as `ses-ed.zip`.
+Measured on one run:
 about 16 seconds to download the 0.4 GB zip with the Kaggle REST API;
 `create_dataset`, `remove_long_short` and `prepare_labels` together took about 2
 minutes (four recipes were prepared at the same time).

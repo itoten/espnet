@@ -32,7 +32,7 @@ of the files. An unknown label stops the build with an error.
 Two environment variables control where the data lives. Both are optional and
 default to `download/` and `data/` under the recipe.
 
-- `DIALOGS_RU` — the directory holding `train.csv`, `val.csv`, `test.csv` and `wavs/`, or where to download them to
+- `DIALOGS_RU` — the directory holding `dialogs_ru_001.tar` (the release packed into one tar), or where to download and pack it to
 - `DIALOGS_RU_OUTPUT` — where the converted audio and manifests are written
 
 ## Download
@@ -42,8 +42,13 @@ default to `download/` and `data/` under the recipe.
 (`a74ff44d8d27ca3d21098ea3ed4d31a32923fbdd`) with `huggingface_hub.snapshot_download`;
 no login is needed. The audio takes several GB. `metadata.csv` (all splits in one
 file) and `preview.parquet` (60 sample clips) are not needed and not downloaded.
-Files already present are not fetched again, so an interrupted download can be
-resumed by running `prepare_source` again.
+The files are downloaded into a staging folder; since the release is about
+10,000 single files, they are then packed into one uncompressed tar,
+`dialogs_ru_001.tar`, with members named by their repository path
+(`wavs/<name>.wav`, `train.csv`, ...), and the staging folder is removed.
+`create_dataset` reads the recordings from the tar without extracting it. Files
+already in the staging folder are not fetched again, so an interrupted download
+can be resumed by running `prepare_source` again.
 
 ## The data
 

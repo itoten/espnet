@@ -33,7 +33,7 @@ say that the sentences were borrowed.
 Three environment variables control where the data lives. The last two are optional
 and default to `download/` and `data/` under the recipe.
 
-- `SES_SD` — the directory holding the extracted `SES-SD/` wav files
+- `SES_SD` — the directory holding `ses-sd.zip` (kept as downloaded, not extracted), or where to download it to
 - `SES_SD_OUTPUT` — where the converted audio and manifests are written
 
 ## The data
@@ -81,10 +81,12 @@ How these were counted: the emotion code of each file name. Hours per label are 
 `prepare_source` downloads the zip from
 [Kaggle](https://www.kaggle.com/datasets/angeluxarmenta/ses-sd) with the Kaggle CLI
 (`kaggle`, which needs an API token from https://www.kaggle.com/settings/api in
-`~/.kaggle/access_token` or `$KAGGLE_API_TOKEN`), unzips it into `$SES_SD` and
-deletes the zip, as `egs3/jlcorpus/cls` does. A zip downloaded by hand also works:
-unzip it and set `$SES_SD` to the directory that holds the `SES-SD/` folder (the wav
-files may be at any depth below it). Measured on one run:
+`~/.kaggle/access_token` or `$KAGGLE_API_TOKEN`) as `ses-sd.zip` into `$SES_SD` and
+keeps it as it is; `create_dataset` reads the wav files straight from the zip (they
+may be at any depth inside it). Kaggle publishes no checksum, so the download is
+checked by counting its 1,588 wav files. A zip downloaded by hand also works: save
+it as `ses-sd.zip` (the web page names it `archive.zip`) without extracting it, and
+set `$SES_SD` to its folder. Measured on one run, when the zip was still extracted:
 about 16 seconds to download the 0.4 GB zip with the Kaggle REST API;
 `create_dataset`, `remove_long_short` and `prepare_labels` together took about 2
 minutes (four recipes were prepared at the same time).

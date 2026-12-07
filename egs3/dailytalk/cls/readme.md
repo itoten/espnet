@@ -45,7 +45,7 @@ Four other pairs of dialogues have identical text (177 and 532, 288 and 1698,
 Two environment variables control where the data lives. Both are optional and
 default to `download/` and `data/` under the recipe.
 
-- `DAILYTALK` — the directory holding the extracted `metadata.json` and `data/` (also found one level down, in `dailytalk/`), or where to download them to
+- `DAILYTALK` — the directory holding `dailytalk.zip` (kept as downloaded, not extracted), or where to download it to
 - `DAILYTALK_OUTPUT` — where the converted audio and manifests are written
 
 ## The data
@@ -96,11 +96,12 @@ How these were counted: the `emotion` field of every utterance of `metadata.json
 ## Download
 
 `prepare_source` downloads `dailytalk.zip` (5.3 GB, md5-checked) from the public
-Google Drive folder linked in the GitHub README and extracts the wav files and
-`metadata.json`. Measured with `gdown` on one run: about 3.3 minutes to download,
-45 seconds to extract, and 6 seconds for the md5. `create_dataset`,
-`remove_long_short` and `prepare_labels` together took about 3.5 minutes (ffmpeg
-resampling with 8 threads).
+Google Drive folder linked in the GitHub README and keeps it as it is;
+`create_dataset` reads the wav files and `metadata.json` straight from the zip.
+Measured with `gdown` on one run: about 3.3 minutes to download and 6 seconds
+for the md5.
+`create_dataset`, `remove_long_short` and `prepare_labels` together took about
+3.5 minutes (ffmpeg resampling with 8 threads).
 
 ## Splits
 

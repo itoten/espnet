@@ -1,8 +1,11 @@
 builder:
   # Source layout ---------------------------------------------------------
-  # `VIVAE/full_set/<speaker>_<emotion>_<intensity>_<id>.wav`, e.g.
-  # `S03_pain_peak_02.wav`. `core_set` is a subset of `full_set` and is ignored.
-  # The recordings are non-speech vocalizations (screams, cries, laughs).
+  # The published zip is kept as it is and read without extracting it. Its
+  # recordings are `VIVAE/full_set/<speaker>_<emotion>_<intensity>_<id>.wav`,
+  # e.g. `S03_pain_peak_02.wav`. `core_set` is a subset of `full_set` and is
+  # ignored. The recordings are non-speech vocalizations (screams, cries,
+  # laughs). Point `VIVAE` at the directory holding `archive_name`, or let the
+  # recipe download it into `<recipe_dir>/download`.
   source_env_var: VIVAE
   dataset_path: download
   recordings_dir: VIVAE/full_set
@@ -12,9 +15,8 @@ builder:
   archive_url: https://zenodo.org/api/records/4066235/files/VIVAE.zip/content
   archive_name: VIVAE.zip
   md5: 62383077641fa90f5545e38d7f268e02
-  # Fewer recordings means an interrupted extraction.
+  # Fewer recordings means a damaged download.
   expected_files: 1085
-  remove_archive: true
 
   # Labels ----------------------------------------------------------------
   # The file name's emotion word to manifest label. Only `anger` is renamed

@@ -2,18 +2,25 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import os
 import re
 import shutil
 import subprocess
-import zipfile
+import urllib.request
 from importlib import resources
 from pathlib import Path
 from random import Random
 from typing import Iterator
 
 from espnet3.components.data.dataset_builder import DatasetBuilder
+from espnet3.utils.archive_utils import (
+    iter_archive_members,
+    list_archive_members,
+    pack_directory_to_tar,
+)
 from espnet3.utils.config_utils import load_config_with_defaults
 from espnet3.utils.download_utils import download_url
 
@@ -39,14 +46,14 @@ _EMOTION_MAP = {str(k): str(v) for k, v in _CFG["emotion_map"].items()}
 def iter_source_candidates(
     recipe_root: Path, source_dir: str | Path | None = None
 ) -> Iterator[Path]:
-    """Yield the directories that may hold the TESS source tree, in order.
+    """Yield the directories that may hold the packed TESS files, in order.
 
     Args:
         recipe_root: Resolved recipe directory.
         source_dir: Explicit location, tried first when given.
 
     Yields:
-        Path: Candidate corpus roots, most specific first.
+        Path: Candidate directories for ``archive_name``.
     """
     if source_dir:
         yield Path(source_dir).expanduser()
@@ -56,37 +63,34 @@ def iter_source_candidates(
     yield recipe_root / _CFG["dataset_path"]
 
 
-def resolve_source_root(
+def resolve_source_archive(
     recipe_root: Path, source_dir: str | Path | None = None
 ) -> Path:
-    """Return the first candidate holding TESS WAV files.
-
-    The corpus is a flat directory, but a downloaded/extracted copy may nest
-    it one level deep, so both the candidate itself and its immediate
-    subdirectories are checked.
+    """Return the first candidate directory's tar of the published files.
 
     Args:
         recipe_root: Resolved recipe directory.
         source_dir: Explicit location, tried first when given.
 
     Returns:
-        Path: Directory directly holding the WAV files.
+        Path: The tar written by `prepare_source` (``archive_name``).
 
     Raises:
-        FileNotFoundError: If no candidate holds any.
+        FileNotFoundError: If no candidate holds it.
     """
+    archive_name = str(_CFG["archive_name"])
     checked = []
     for candidate in iter_source_candidates(recipe_root, source_dir):
-        for probe in (candidate, *[d for d in candidate.glob("*") if d.is_dir()]):
-            if probe.is_dir() and any(probe.glob("*.wav")):
-                return probe
-        checked.append(str(candidate))
+        archive = candidate / archive_name
+        if archive.is_file():
+            return archive
+        checked.append(str(archive))
     raise FileNotFoundError(
-        "TESS audio not found. Checked:\n  "
+        "TESS archive not found. Checked:\n  "
         + "\n  ".join(checked)
-        + f"\nSet ${_CFG['source_env_var']} to a corpus root holding "
-        "`OAF_*.wav`/`YAF_*.wav` files, or let `prepare_source` download it "
-        "from Borealis Dataverse."
+        + f"\nSet ${_CFG['source_env_var']} to the directory holding "
+        f"{archive_name}, or let `prepare_source` download the files from "
+        "Borealis Dataverse and pack them into it."
     )
 
 
@@ -105,69 +109,72 @@ def resolve_data_root(recipe_root: Path) -> Path:
     return recipe_root / _CFG["data_path"]
 
 
-def _extract_zip(archive: Path, destination: Path) -> None:
-    """Extract one zip archive into ``destination``.
-
-    ``espnet3.utils.download_utils`` only extracts gzipped tar archives, so
-    this is done here. Members are checked against the destination first:
-    ``ZipFile.extractall`` does not reject absolute paths or ``..``
-    components on its own.
-
-    Args:
-        archive: Archive to read.
-        destination: Directory to extract into.
-
-    Raises:
-        ValueError: If a member would be written outside ``destination``.
-        zipfile.BadZipFile: If the archive is invalid.
-    """
-    logger.info("Extracting %s", archive.name)
-    destination = destination.resolve()
-    with zipfile.ZipFile(archive) as zf:
-        for name in zf.namelist():
-            if not (destination / name).resolve().is_relative_to(destination):
-                raise ValueError(f"{archive.name} escapes its destination: {name}")
-        zf.extractall(path=destination)
+def _md5(path: Path) -> str:
+    return hashlib.md5(path.read_bytes()).hexdigest()
 
 
 def _download_source(destination: Path) -> None:
-    """Fetch the corpus as one server-zipped bundle and unpack it.
+    """Fetch the published files one by one and pack them into one tar.
+
+    The dataset has no archive file: it is 2800 single WAV files, each listed
+    with its MD5 by the Dataverse API. They are downloaded into a staging
+    directory, verified, packed into ``archive_name`` under their published
+    file names, and the staging directory is removed. Files already in the
+    staging directory with the right MD5 are not fetched again.
 
     Args:
-        destination: Directory to unpack into.
+        destination: Directory to store the tar in.
 
     Raises:
-        urllib.error.URLError: If the download fails.
-        zipfile.BadZipFile: If the archive cannot be extracted.
+        urllib.error.URLError: If a download fails.
+        ValueError: If a file fails its MD5 check.
     """
     destination.mkdir(parents=True, exist_ok=True)
-    url = str(_CFG["base_url"]) + "?persistentId=" + str(_CFG["persistent_id"])
-
     archive_path = destination / str(_CFG["archive_name"])
-    part = archive_path.with_suffix(archive_path.suffix + ".part")
-    download_url(url, part, logger=logger)
-    part.rename(archive_path)
-    _extract_zip(archive_path, destination)
-    if _CFG.get("remove_archive", False):
-        archive_path.unlink(missing_ok=True)
+    staging = archive_path.with_name(archive_path.name + ".staging")
+    staging.mkdir(exist_ok=True)
+
+    with urllib.request.urlopen(str(_CFG["files_url"])) as response:
+        listing = json.load(response)["data"]
+    logger.info("Downloading %d file(s) from Borealis Dataverse", len(listing))
+    for item in listing:
+        data_file = item["dataFile"]
+        target = staging / data_file["filename"]
+        expected = str(data_file["md5"])
+        if target.is_file() and _md5(target) == expected:
+            continue
+        part = target.with_name(target.name + ".part")
+        url = str(_CFG["file_url"]).rstrip("/") + f"/{data_file['id']}"
+        download_url(url, part, logger=logger)
+        if _md5(part) != expected:
+            raise ValueError(f"MD5 mismatch for {data_file['filename']}")
+        part.rename(target)
+    pack_directory_to_tar(staging, archive_path)
+    shutil.rmtree(staging)
 
 
-def read_entries(source_root: Path) -> list[dict[str, str]]:
+def read_entries(archive: Path) -> list[dict[str, str]]:
     """Collect the recordings, taking speaker and label from the file name.
 
     Args:
-        source_root: Directory holding the WAV files.
+        archive: Tar of the published files.
 
     Returns:
-        list[dict[str, str]]: Keys ``utt_id``, ``source``, ``speaker`` and
-        ``label``.
+        list[dict[str, str]]: Keys ``utt_id``, ``source`` (member name),
+        ``speaker`` and ``label``.
 
     Raises:
         FileNotFoundError: If no recording is found.
     """
     entries = []
     skipped = 0
-    for wav in sorted(source_root.glob("*.wav")):
+    members = sorted(
+        name
+        for name in list_archive_members(archive)
+        if "/" not in name and name.endswith(".wav")
+    )
+    for name in members:
+        wav = Path(name)
         fields = FILENAME_RE.match(wav.name)
         if fields is None:
             skipped += 1
@@ -179,7 +186,7 @@ def read_entries(source_root: Path) -> list[dict[str, str]]:
         entries.append(
             {
                 "utt_id": f"tess-{wav.stem}",
-                "source": str(wav),
+                "source": name,
                 "speaker": fields["speaker"].upper(),
                 "label": _EMOTION_MAP[emotion],
             }
@@ -187,7 +194,7 @@ def read_entries(source_root: Path) -> list[dict[str, str]]:
     if skipped:
         logger.warning("Skipped %d file(s) with an unexpected name", skipped)
     if not entries:
-        raise FileNotFoundError(f"No TESS audio under {source_root}")
+        raise FileNotFoundError(f"No TESS audio in {archive}")
     logger.info(
         "Read %d utterance(s) from %d speaker(s)",
         len(entries),
@@ -255,9 +262,9 @@ class TESSBuilder(DatasetBuilder):
         source_dir: str | Path | None = None,
         **_kwargs,
     ) -> bool:
-        """Check whether a TESS source tree is reachable."""
+        """Check whether the packed TESS files are reachable."""
         try:
-            resolve_source_root(Path(recipe_dir).resolve(), source_dir)
+            resolve_source_archive(Path(recipe_dir).resolve(), source_dir)
         except FileNotFoundError:
             return False
         return True
@@ -268,7 +275,10 @@ class TESSBuilder(DatasetBuilder):
         source_dir: str | Path | None = None,
         **_kwargs,
     ) -> None:
-        """Download and unpack the corpus unless it is already available.
+        """Download and pack the corpus unless it is already available.
+
+        The tar holds the published files unchanged; `build()` reads the
+        recordings from it without extracting them.
 
         Args:
             recipe_dir: Recipe directory, used to resolve relative locations.
@@ -276,7 +286,7 @@ class TESSBuilder(DatasetBuilder):
                 variable and the recipe-local download directory.
 
         Raises:
-            FileNotFoundError: If the tree is still incomplete afterwards.
+            FileNotFoundError: If the tar is still missing afterwards.
         """
         recipe_root = Path(recipe_dir).resolve()
         if self.is_source_prepared(recipe_dir, source_dir):
@@ -285,7 +295,7 @@ class TESSBuilder(DatasetBuilder):
 
         destination = next(iter_source_candidates(recipe_root, source_dir))
         _download_source(destination)
-        resolve_source_root(recipe_root, source_dir)
+        resolve_source_archive(recipe_root, source_dir)
 
     def is_built(self, recipe_dir: str | Path, **_kwargs) -> bool:
         """Check whether every split manifest already exists."""
@@ -312,7 +322,7 @@ class TESSBuilder(DatasetBuilder):
             subprocess.CalledProcessError: If a resample fails.
         """
         recipe_root = Path(recipe_dir).resolve()
-        source_root = resolve_source_root(recipe_root, source_dir)
+        archive = resolve_source_archive(recipe_root, source_dir)
         data_root = resolve_data_root(recipe_root)
 
         ffmpeg = shutil.which("ffmpeg")
@@ -325,36 +335,46 @@ class TESSBuilder(DatasetBuilder):
         wav_dir.mkdir(parents=True, exist_ok=True)
         sampling_rate = str(_CFG["sampling_rate"])
 
-        entries = read_entries(source_root)
+        entries = read_entries(archive)
         assignment = assign_splits(entries)
+
+        by_member = {entry["source"]: entry for entry in entries}
+        pending = [
+            name
+            for name, entry in by_member.items()
+            if not (wav_dir / f"{entry['utt_id']}.wav").is_file()
+        ]
+        logger.info("Converting %d recording(s) from %s", len(pending), archive.name)
+        for name, data in iter_archive_members(archive, pending):
+            wav = wav_dir / f"{by_member[name]['utt_id']}.wav"
+            part = wav.with_suffix(wav.suffix + ".part")
+            subprocess.run(
+                [
+                    ffmpeg,
+                    "-i",
+                    "pipe:0",
+                    "-ac",
+                    "1",
+                    "-ar",
+                    sampling_rate,
+                    "-f",
+                    "wav",
+                    "-y",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    str(part),
+                ],
+                input=data,
+                check=True,
+            )
+            part.replace(wav)
 
         rows: dict[str, list[tuple[str, str, str]]] = {
             split: [] for split in _CFG["manifest_paths"]
         }
         for entry in entries:
             wav = wav_dir / f"{entry['utt_id']}.wav"
-            if not wav.is_file():
-                part = wav.with_suffix(wav.suffix + ".part")
-                subprocess.run(
-                    [
-                        ffmpeg,
-                        "-i",
-                        entry["source"],
-                        "-ac",
-                        "1",
-                        "-ar",
-                        sampling_rate,
-                        "-f",
-                        "wav",
-                        "-y",
-                        "-hide_banner",
-                        "-loglevel",
-                        "error",
-                        str(part),
-                    ],
-                    check=True,
-                )
-                part.replace(wav)
             rows[assignment[entry["utt_id"]]].append(
                 (entry["utt_id"], str(wav.resolve()), entry["label"])
             )

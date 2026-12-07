@@ -1,6 +1,9 @@
 builder:
   # Source layout ---------------------------------------------------------
-  # Flat directories of `<gender><speaker><emotion><index>.wav`, e.g. `F14A09.wav`.
+  # Flat directories of `<gender><speaker><emotion><index>.wav`, e.g. `F14A09.wav`,
+  # one zip per gender. The zips are kept as published and read without
+  # extracting them. Point `SHEMO` at the directory holding both, or let the
+  # recipe download them into `<recipe_dir>/download`.
   source_env_var: SHEMO
   dataset_path: download
 
@@ -8,12 +11,16 @@ builder:
   # The authors' GitHub repository mansourehk/ShEMO, pinned to its latest commit.
   # The archives are Git LFS objects, so they come from media.githubusercontent.com
   # (raw.githubusercontent.com would return the 134-byte pointer files).
-  # The README offers the data "for academic purposes free of charge".
+  # The README offers the data "for academic purposes free of charge". Size and
+  # SHA-256 are those of the Git LFS pointer files at the same commit.
   base_url: https://media.githubusercontent.com/media/mansourehk/ShEMO/0db1b9343e08794d66ca2f5c3faa9533c923abcd
-  archive_names:
-    - female.zip
-    - male.zip
-  remove_archive: true
+  archives:
+    female.zip:
+      bytes: 374368830
+      sha256: 663d8d7dceb44adbbf87d84be3a080fb691d169fbd972f6941e6302bc39f71e6
+    male.zip:
+      bytes: 496606401
+      sha256: 747670d0d918e59d5e5020cf66610242890b093d42968c467c4f02eb5e6a6b1a
 
   # Labels ----------------------------------------------------------------
   # The file name's one-letter emotion code to manifest label.

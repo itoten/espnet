@@ -33,22 +33,26 @@ kept; three are written as nouns rather than adjectives:
 
 The `wav` field of the JSONL holds a path from the authors' layout
 (`./Emo-Emilia/wav/<id>.wav`); the recipe uses only its file name and reads the
-clip from `wav/` of the download.
+clip from `wav/` of the release.
 
 `create_dataset` converts every clip to 16 kHz mono with ffmpeg.
 
 Two environment variables control where the data lives. Both are optional and
 default to `download/` and `data/` under the recipe.
 
-- `EMO_EMILIA` — the directory holding `Emo-Emilia-ALL.jsonl` and `wav/`, or where to download them to
+- `EMO_EMILIA` — the directory holding `emo_emilia_001.tar` (the release packed into one tar), or where to download and pack it to
 - `EMO_EMILIA_OUTPUT` — where the converted audio and manifests are written
 
 ## Download
 
 `prepare_source` downloads `wav/*.wav`, `Emo-Emilia-ALL.jsonl` and `README.md`
 from Hugging Face at a pinned commit (`519da7a59f4a5a9b9bba5b5c318f1e2ee0eed97a`)
-with `huggingface_hub.snapshot_download`; no login is needed. Files already
-present are not fetched again.
+with `huggingface_hub.snapshot_download` into a staging folder; no login is
+needed. The release is 1,400 single files, so they are packed into one
+uncompressed tar, `emo_emilia_001.tar`, with members named by their repository
+path (`wav/<id>.wav`, `Emo-Emilia-ALL.jsonl`), and the staging folder is
+removed. `create_dataset` reads the clips from the tar without extracting it.
+An interrupted download resumes from the staging folder.
 
 ## The data
 

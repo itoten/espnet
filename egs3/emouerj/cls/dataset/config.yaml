@@ -1,6 +1,9 @@
 builder:
   # Source layout ---------------------------------------------------------
-  # `emoUERJ/<m|w><actor>[h|a|s|n]<trial>.wav`, e.g. `w02h16.wav`.
+  # The published zip is kept as it is and read without extracting it. Its
+  # recordings are `emoUERJ/<m|w><actor>[h|a|s|n]<trial>.wav`, e.g.
+  # `w02h16.wav`. Point `EMOUERJ` at the directory holding `archive_name`, or
+  # let the recipe download it into `<recipe_dir>/download`.
   source_env_var: EMOUERJ
   dataset_path: download
 
@@ -9,9 +12,8 @@ builder:
   base_url: https://zenodo.org/api/records/5427549/files
   archive_name: emoUERJ.zip
   archive_md5: 7817ccc4cfba39ff85eba0b26a174af8
-  # Fewer files means an interrupted extraction.
+  # Fewer files means a damaged download.
   expected_files: 377
-  remove_archive: true
 
   # Labels ----------------------------------------------------------------
   # The letter after the actor code in the file name to manifest label.

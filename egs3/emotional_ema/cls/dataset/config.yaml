@@ -4,22 +4,24 @@ builder:
   # plus `pssg_short/wav_mat/` for the passages, and one `<group>_best_emo` table
   # (`<utterance> <code>` per line) in each of `jn/`, `jr/`, `kf/`, `pssg_short/`.
   # The label is the final label of the listener evaluation, not the prompted
-  # emotion.
+  # emotion. The published zip is kept as it is and read without extracting
+  # it. Point `EMOTIONAL_EMA` at the directory holding `archive_name`, or let
+  # the recipe download it into `<recipe_dir>/download`.
   source_env_var: EMOTIONAL_EMA
   dataset_path: download
 
   # Download --------------------------------------------------------------
   # Zenodo record 19303746, CC BY 4.0 (548 MB zip; the wav files are a small
-  # part of it, the rest is articulatory data). Only the wav files are kept.
+  # part of it, the rest is articulatory data). Only the wav files and the
+  # label tables are read.
   base_url: https://zenodo.org/api/records/19303746/files
   archive_name: EMA_5EMO_NSF.zip
   archive_md5: 92dd86193f6e8b63207767f533471bff
-  # Fewer files means an interrupted extraction.
+  # Fewer files means a damaged download.
   expected_files: 953
-  # The label tables are extracted next to the recordings.
+  # The label tables sit next to the recordings.
   label_table_suffix: _best_emo
   expected_label_tables: 4
-  remove_archive: true
 
   # Labels ----------------------------------------------------------------
   # The code in `*_best_emo` to manifest label. The archive does not explain the

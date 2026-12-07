@@ -35,7 +35,7 @@ to 16 kHz mono 16-bit WAV with ffmpeg. The raw levels are not normalised.
 Two environment variables control where the data lives. Both are optional and
 default to `download/` and `data/` under the recipe.
 
-- `TALROMUR3` — the directory holding the extracted `recordings/` directory, or where to download it to
+- `TALROMUR3` — the directory holding `recordings.zip` (kept as downloaded, not extracted), or where to download it to
 - `TALROMUR3_OUTPUT` — where the converted audio and manifests are written
 
 ## The data
@@ -82,11 +82,11 @@ How these were counted: the style directory of each recording, as given in each 
 ## Download
 
 `prepare_source` downloads `recordings.zip` (6.8 GB) from the CLARIN-IS
-repository without login, tests the archive, and extracts the FLAC files and
-`index.tsv` tables (the zip is then removed; extracted, the FLAC files take
-6.4 GB). The repository publishes no checksum. On one run the download took
-about 18 minutes (other downloads were running at the same time), the extraction
-26 seconds, and `create_dataset`, `remove_long_short` and `prepare_labels`
+repository without login, checks it against the MD5 the repository lists, and
+keeps it as it is; `create_dataset` reads the `index.tsv` tables and the FLAC
+files straight from the zip. On one run (when the recipe still extracted the
+zip) the download took about 18 minutes (other downloads were running at the
+same time), and `create_dataset`, `remove_long_short` and `prepare_labels`
 together 2 minutes 55 seconds with 8 parallel ffmpeg processes.
 
 ## Splits

@@ -21,7 +21,7 @@ stereo; `create_dataset` converts them to 16 kHz mono with ffmpeg.
 Two environment variables control where the data lives. Both are optional and
 default to `download/` and `data/` under the recipe.
 
-- `BANSPEMO` — the directory holding the extracted audio, or where to download it to
+- `BANSPEMO` — the directory holding the downloaded archive (`BanSpEmo.zip`, kept as downloaded and not extracted), or where to download it to
 - `BANSPEMO_OUTPUT` — where the resampled audio and manifests are written
 
 ## The data
@@ -65,7 +65,8 @@ How these were counted: the last field of each file name. The release has no neu
 ## Download
 
 `prepare_source` downloads the archive that Mendeley Data builds on request
-(582 MB) and extracts the WAV files. The corpus is CC BY 4.0. Mendeley publishes no
+(582 MB) and keeps it as downloaded; `create_dataset` reads the WAV files
+straight from it, without extracting them. The corpus is CC BY 4.0. Mendeley publishes no
 checksum for it, so completeness is checked by counting the 792 files.
 
 ## Splits

@@ -83,14 +83,15 @@ speech is acted. The release does not say who spoke which file.
 Two environment variables control where the data lives. Both are optional and
 default to `download/` and `data/` under the recipe.
 
-- `INDIANENGLISH` — the directory holding the `Angry/`, `Happy/`, `Neutral/` and `Sad/` folders, or where to download them to
+- `INDIANENGLISH` — the directory holding `Original_dataset.zip` (kept as downloaded, not extracted), or where to download it to
 - `INDIANENGLISH_OUTPUT` — where the converted audio and manifests are written
 
 ## Download
 
 `prepare_source` reads the Mendeley Data API listing, downloads `Original_dataset.zip`
-(4.97 MB), checks its size and SHA-256 against the listing, extracts only the
-`<Emotion>/<digits>.wav` members, and deletes the zip. Mendeley rejects requests
+(4.97 MB), checks its size and SHA-256 against the listing, and keeps it as it
+is; `create_dataset` reads the `<Emotion>/<digits>.wav` members straight from the
+zip. Mendeley rejects requests
 that do not send a browser-like `User-Agent`, so the recipe sends one. The dataset
 is licensed CC BY 4.0 (the license field of the Mendeley listing). Please cite the
 dataset as above.
@@ -117,12 +118,12 @@ Measured on this machine (CPU only, `CUDA_VISIBLE_DEVICES=""`).
 
 | step | time |
 |---|---|
-| `prepare_source` (4.97 MB download, SHA-256 check, extraction of 747 files) | 6.2 s |
+| `prepare_source` (4.97 MB download, SHA-256 check; measured when it also extracted the 747 files) | 6.2 s |
 | `create_dataset` (conversion to 16 kHz, one file at a time) | 32.1 s |
 | `remove_long_short` | 17.9 s |
 | the whole `create_dataset remove_long_short prepare_labels` command | 58.2 s (includes starting `pixi` and Python) |
 
-The extracted audio takes 6.2 MB and the converted data 62 MB.
+The zip takes 4.97 MB and the converted data 62 MB.
 
 ## Quick start
 

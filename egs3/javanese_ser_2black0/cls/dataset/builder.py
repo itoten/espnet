@@ -8,13 +8,13 @@ import os
 import re
 import shutil
 import subprocess
-import zipfile
 from importlib import resources
 from pathlib import Path
 from random import Random
 from typing import Iterator
 
 from espnet3.components.data.dataset_builder import DatasetBuilder
+from espnet3.utils.archive_utils import iter_archive_members, list_archive_members
 from espnet3.utils.config_utils import load_config_with_defaults
 from espnet3.utils.download_utils import download_url
 
@@ -40,14 +40,14 @@ _EMOTION_MAP = {str(k): str(v) for k, v in _CFG["emotion_map"].items()}
 def iter_source_candidates(
     recipe_root: Path, source_dir: str | Path | None = None
 ) -> Iterator[Path]:
-    """Yield the directories that may hold the recordings, in order.
+    """Yield the directories that may hold the per-actor zips, in order.
 
     Args:
         recipe_root: Resolved recipe directory.
         source_dir: Explicit location, tried first when given.
 
     Yields:
-        Path: Candidate corpus roots, most specific first.
+        Path: Candidate directories for the zips named in ``archives``.
     """
     if source_dir:
         yield Path(source_dir).expanduser()
@@ -57,42 +57,35 @@ def iter_source_candidates(
     yield recipe_root / _CFG["dataset_path"]
 
 
-def resolve_source_root(
+def resolve_source_archives(
     recipe_root: Path, source_dir: str | Path | None = None
-) -> Path:
-    """Return the first candidate holding all the recordings.
-
-    Recordings are searched recursively, since some archives wrap them in a
-    folder.
+) -> list[Path]:
+    """Return the per-actor zips of the first candidate that holds them all.
 
     Args:
         recipe_root: Resolved recipe directory.
         source_dir: Explicit location, tried first when given.
 
     Returns:
-        Path: Corpus root holding all
-        ``<actor>-<sentence>-<emotion>_<repetition>.wav`` files below it.
+        list[Path]: The zips as published, in ``archives`` order.
 
     Raises:
-        FileNotFoundError: If no candidate holds ``expected_files`` recordings.
+        FileNotFoundError: If no candidate holds every zip.
     """
+    names = [str(name) for name in _CFG["archives"]]
     checked = []
     for candidate in iter_source_candidates(recipe_root, source_dir):
-        if (
-            candidate.is_dir()
-            and sum(
-                1 for wav in candidate.rglob("*.wav") if FILENAME_RE.match(wav.name)
-            )
-            >= _CFG["expected_files"]
-        ):
-            return candidate
-        checked.append(str(candidate))
+        archives = [candidate / name for name in names]
+        missing = [a.name for a in archives if not a.is_file()]
+        if not missing:
+            return archives
+        checked.append(f"{candidate} (missing: {', '.join(missing)})")
     raise FileNotFoundError(
-        "Complete Javanese SER audio not found. Checked:\n  "
+        "Javanese SER zips not found. Checked:\n  "
         + "\n  ".join(checked)
-        + f"\nSet ${_CFG['source_env_var']} to a directory holding the "
-        "extracted wav files, or let `prepare_source` download them from the "
-        "GitHub repository."
+        + f"\nSet ${_CFG['source_env_var']} to the directory holding the ten "
+        "per-actor zips, or let `prepare_source` download them from the GitHub "
+        "repository."
     )
 
 
@@ -111,74 +104,78 @@ def resolve_data_root(recipe_root: Path) -> Path:
     return recipe_root / _CFG["data_path"]
 
 
-def _extract_wavs(archive: Path, destination: Path) -> None:
-    """Extract the WAV files of the archive into ``destination``.
+def _verify_sha256(archive: Path, expected: str) -> None:
+    """Check a zip against its SHA-256 digest from ``dataset/config.yaml``.
 
     Args:
-        archive: ``.zip`` archive to read.
-        destination: Directory to extract into.
+        archive: Zip to read.
+        expected: Hex digest.
 
     Raises:
-        zipfile.BadZipFile: If the archive is invalid.
-        ValueError: If a member would be written outside ``destination``.
+        ValueError: If the digest does not match.
     """
-    logger.info("Extracting %s", archive.name)
-    root = destination.resolve()
-    with zipfile.ZipFile(archive) as zf:
-        for member in zf.namelist():
-            if not member.lower().endswith(".wav"):
-                continue
-            if member.startswith("__MACOSX/"):
-                continue
-            if not (root / member).resolve().is_relative_to(root):
-                raise ValueError(f"Unsafe path in archive: {member}")
-            zf.extract(member, destination)
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    if digest != expected:
+        raise ValueError(f"SHA-256 mismatch for {archive.name}: {digest}")
 
 
 def _download_source(destination: Path) -> None:
-    """Fetch every per-speaker archive and unpack its WAV files.
+    """Fetch and verify every per-actor zip, keeping them as published.
+
+    Zips already in ``destination`` are kept.
 
     Args:
-        destination: Directory to unpack into.
+        destination: Directory to store the zips in.
 
     Raises:
         urllib.error.URLError: If the download fails.
-        zipfile.BadZipFile: If the archive cannot be extracted.
+        ValueError: If a digest does not match.
     """
     destination.mkdir(parents=True, exist_ok=True)
     base_url = str(_CFG["base_url"])
     for archive_name, sha256 in _CFG["archives"].items():
         archive_path = destination / str(archive_name)
+        if archive_path.is_file():
+            continue
         part = archive_path.with_suffix(archive_path.suffix + ".part")
         download_url(f"{base_url}/{archive_name}", part, logger=logger)
-        digest = hashlib.sha256(part.read_bytes()).hexdigest()
-        if digest != str(sha256):
-            raise ValueError(f"SHA-256 mismatch for {archive_name}: {digest}")
+        _verify_sha256(part, str(sha256))
         part.rename(archive_path)
-        _extract_wavs(archive_path, destination)
-        if _CFG.get("remove_archive", False):
-            archive_path.unlink(missing_ok=True)
 
 
-def read_entries(source_root: Path) -> list[dict[str, str]]:
-    """Collect the recordings, taking the label from the file name.
+def read_entries(archives: list[Path]) -> list[dict[str, str]]:
+    """Collect the recordings of the zips, taking the label from the file name.
 
     Args:
-        source_root: Corpus root with the recordings somewhere below it.
+        archives: The per-actor zips.
 
     Returns:
-        list[dict[str, str]]: Keys ``utt_id``, ``source``, ``speaker`` and
-        ``label``.
+        list[dict[str, str]]: Keys ``utt_id``, ``archive`` (zip path),
+        ``source`` (member name), ``speaker`` and ``label``.
 
     Raises:
         ValueError: If a file's emotion code is unknown, or two files share a
             name (the name is the utterance id).
-        FileNotFoundError: If no recording is found.
+        FileNotFoundError: If the zips hold fewer than ``expected_files``
+            recordings.
     """
+    members = sorted(
+        (name, archive)
+        for archive in archives
+        for name in list_archive_members(archive)
+        if name.endswith(".wav") and not name.startswith("__MACOSX/")
+    )
+    n_matching = sum(1 for name, _ in members if FILENAME_RE.match(Path(name).name))
+    if n_matching < int(_CFG["expected_files"]):
+        raise FileNotFoundError(
+            f"The zips hold {n_matching} recording(s); expected "
+            f"{_CFG['expected_files']}. Download them again."
+        )
     entries = []
     seen: dict[str, Path] = {}
     skipped = 0
-    for wav in sorted(source_root.rglob("*.wav")):
+    for name, archive in members:
+        wav = Path(name)
         fields = FILENAME_RE.match(wav.name)
         if fields is None:
             skipped += 1
@@ -194,7 +191,8 @@ def read_entries(source_root: Path) -> list[dict[str, str]]:
         entries.append(
             {
                 "utt_id": f"javanese_ser_2black0-{wav.stem}",
-                "source": str(wav),
+                "archive": str(archive),
+                "source": name,
                 "speaker": fields["speaker"],
                 "label": _EMOTION_MAP[fields["emotion"]],
             }
@@ -202,7 +200,7 @@ def read_entries(source_root: Path) -> list[dict[str, str]]:
     if skipped:
         logger.warning("Skipped %d file(s) with an unexpected name", skipped)
     if not entries:
-        raise FileNotFoundError(f"No Javanese SER audio under {source_root}")
+        raise FileNotFoundError("No Javanese SER audio in the zips")
     logger.info(
         "Read %d utterance(s) from %d speaker(s)",
         len(entries),
@@ -255,9 +253,9 @@ class JavaneseSer2black0Builder(DatasetBuilder):
         source_dir: str | Path | None = None,
         **_kwargs,
     ) -> bool:
-        """Check whether the recordings is reachable."""
+        """Check whether every per-actor zip is reachable."""
         try:
-            resolve_source_root(Path(recipe_dir).resolve(), source_dir)
+            resolve_source_archives(Path(recipe_dir).resolve(), source_dir)
         except FileNotFoundError:
             return False
         return True
@@ -268,7 +266,10 @@ class JavaneseSer2black0Builder(DatasetBuilder):
         source_dir: str | Path | None = None,
         **_kwargs,
     ) -> None:
-        """Download and unpack the corpus unless it is already available.
+        """Download the per-actor zips unless they are already available.
+
+        The zips are kept as published; `build()` reads the recordings from
+        them without extracting them.
 
         Args:
             recipe_dir: Recipe directory, used to resolve relative locations.
@@ -276,7 +277,8 @@ class JavaneseSer2black0Builder(DatasetBuilder):
                 variable and the recipe-local download directory.
 
         Raises:
-            FileNotFoundError: If the tree is still incomplete afterwards.
+            FileNotFoundError: If a zip is still missing afterwards.
+            ValueError: If a zip fails its digest.
         """
         recipe_root = Path(recipe_dir).resolve()
         if self.is_source_prepared(recipe_dir, source_dir):
@@ -285,7 +287,7 @@ class JavaneseSer2black0Builder(DatasetBuilder):
 
         destination = next(iter_source_candidates(recipe_root, source_dir))
         _download_source(destination)
-        resolve_source_root(recipe_root, source_dir)
+        resolve_source_archives(recipe_root, source_dir)
 
     def is_built(self, recipe_dir: str | Path, **_kwargs) -> bool:
         """Check whether every split manifest already exists."""
@@ -312,7 +314,7 @@ class JavaneseSer2black0Builder(DatasetBuilder):
             subprocess.CalledProcessError: If a resample fails.
         """
         recipe_root = Path(recipe_dir).resolve()
-        source_root = resolve_source_root(recipe_root, source_dir)
+        archives = resolve_source_archives(recipe_root, source_dir)
         data_root = resolve_data_root(recipe_root)
 
         ffmpeg = shutil.which("ffmpeg")
@@ -325,21 +327,35 @@ class JavaneseSer2black0Builder(DatasetBuilder):
         wav_dir.mkdir(parents=True, exist_ok=True)
         sampling_rate = str(_CFG["sampling_rate"])
 
-        entries = read_entries(source_root)
+        for archive in archives:
+            _verify_sha256(archive, str(_CFG["archives"][archive.name]))
+        entries = read_entries(archives)
         assignment = assign_splits(entries)
 
-        rows: dict[str, list[tuple[str, str, str]]] = {
-            split: [] for split in _CFG["manifest_paths"]
-        }
-        for entry in entries:
-            wav = wav_dir / f"{entry['utt_id']}.wav"
-            if not wav.is_file():
+        for archive in archives:
+            by_member = {
+                entry["source"]: entry
+                for entry in entries
+                if entry["archive"] == str(archive)
+            }
+            pending = [
+                name
+                for name, entry in by_member.items()
+                if not (wav_dir / f"{entry['utt_id']}.wav").is_file()
+            ]
+            if not pending:
+                continue
+            logger.info(
+                "Converting %d recording(s) from %s", len(pending), archive.name
+            )
+            for name, data in iter_archive_members(archive, pending):
+                wav = wav_dir / f"{by_member[name]['utt_id']}.wav"
                 part = wav.with_suffix(wav.suffix + ".part")
                 subprocess.run(
                     [
                         ffmpeg,
                         "-i",
-                        entry["source"],
+                        "pipe:0",
                         "-ac",
                         "1",
                         "-ar",
@@ -352,9 +368,16 @@ class JavaneseSer2black0Builder(DatasetBuilder):
                         "error",
                         str(part),
                     ],
+                    input=data,
                     check=True,
                 )
                 part.replace(wav)
+
+        rows: dict[str, list[tuple[str, str, str]]] = {
+            split: [] for split in _CFG["manifest_paths"]
+        }
+        for entry in entries:
+            wav = wav_dir / f"{entry['utt_id']}.wav"
             rows[assignment[entry["utt_id"]]].append(
                 (entry["utt_id"], str(wav.resolve()), entry["label"])
             )

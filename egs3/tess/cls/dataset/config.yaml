@@ -1,17 +1,20 @@
 builder:
   # Source layout ---------------------------------------------------------
-  # One flat directory of `<speaker>_<word>_<emotion>.wav`, e.g.
-  # `OAF_back_angry.wav`.
+  # 2800 single files `<speaker>_<word>_<emotion>.wav`, e.g.
+  # `OAF_back_angry.wav`. `prepare_source` packs them, unchanged and under
+  # their published names, into one uncompressed tar (`archive_name`), which
+  # `build()` reads without extracting. Point `TESS` at the directory holding
+  # that tar, or let the recipe download into `<recipe_dir>/download`.
   source_env_var: TESS
   dataset_path: download
+  archive_name: tess_001.tar
 
   # Download --------------------------------------------------------------
-  # Borealis Dataverse, doi:10.5683/SP2/E8H2MF, CC BY-NC 4.0. The dataset has no
-  # archive file; this endpoint zips all 2800 files on the server.
-  base_url: https://borealisdata.ca/api/access/dataset/:persistentId/
-  persistent_id: "doi:10.5683/SP2/E8H2MF"
-  archive_name: tess.zip
-  remove_archive: true
+  # Borealis Dataverse, doi:10.5683/SP2/E8H2MF (version 1.0), CC BY-NC 4.0.
+  # The dataset has no archive file. `files_url` lists every file with its id
+  # and MD5; each is fetched from `file_url`/<id> and checked.
+  files_url: https://borealisdata.ca/api/datasets/:persistentId/versions/1.0/files?persistentId=doi:10.5683/SP2/E8H2MF
+  file_url: https://borealisdata.ca/api/access/datafile
 
   # Labels ----------------------------------------------------------------
   # File-name emotion to manifest label; `ps` is "pleasant surprise".

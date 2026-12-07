@@ -1,21 +1,23 @@
 builder:
   # Source layout ---------------------------------------------------------
-  # `Utemo/<Emotion>_Actor<n>_P<m>_F<l>.avi`: emotion, actor (1-14), repetition
-  # (1-3) and phrase. The audio lives inside the videos.
+  # The published zip is kept as it is and read without extracting it. Its
+  # videos are `Utemo/<Emotion>_Actor<n>_P<m>_F<l>.avi`: emotion, actor (1-14),
+  # repetition (1-3) and phrase. The audio lives inside the videos. Point
+  # `UTEMO` at the directory holding `archive_name`, or let the recipe download
+  # it into `<recipe_dir>/download`.
   source_env_var: UTEMO
   dataset_path: download
 
   # Download --------------------------------------------------------------
   # Mendeley Data x5rmd28h73 (v2; v2 holds the same zip as v1), CC BY-NC 3.0; the public file link needs no
-  # login. 2.5 GB zip. Only the AVI files are kept. Mendeley rejects the
+  # login. 2.5 GB zip. Only the AVI files are read. Mendeley rejects the
   # default urllib user agent (403), so the request sends another one, as
   # uftbesd/cls does.
   archive_url: https://data.mendeley.com/public-files/datasets/x5rmd28h73/files/e12e699f-366a-423e-8692-19ff3bb18e79/file_downloaded
   archive_name: Utemo.zip
   archive_sha256: 605dfe5a4bfdc2ed122283cc60dee0f96593fe8846365e37ee077daf54e02809
-  # Fewer files means an interrupted extraction.
+  # Fewer files means a damaged download.
   expected_files: 1801
-  remove_archive: true
 
   # Labels ----------------------------------------------------------------
   # The emotion word in the file name to manifest label.

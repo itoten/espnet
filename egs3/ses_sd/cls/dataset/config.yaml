@@ -1,6 +1,9 @@
 builder:
   # Source layout ---------------------------------------------------------
-  # `SES-SD/<speaker 1-53>_<sentence>_<emotion>_SPA.wav` (e.g. `10_DFA_ANG_SPA.wav`).
+  # The Kaggle zip is kept as it is and read without extracting it. Its
+  # recordings are `SES-SD/<speaker 1-53>_<sentence>_<emotion>_SPA.wav` (e.g.
+  # `10_DFA_ANG_SPA.wav`). Point `SES_SD` at the directory holding
+  # `archive_name`, or let the recipe download it into `<recipe_dir>/download`.
   source_env_var: SES_SD
   dataset_path: download
 
@@ -10,8 +13,10 @@ builder:
   # as jlcorpus/cls does.
   kaggle_url: https://www.kaggle.com/datasets/angeluxarmenta/ses-sd
   kaggle_dataset: angeluxarmenta/ses-sd
-  remove_archive: true
-  # Fewer files means an incomplete extraction.
+  # The name the Kaggle CLI gives the zip (`<dataset slug>.zip`). A zip
+  # downloaded from the web page is called `archive.zip`; rename it.
+  archive_name: ses-sd.zip
+  # Fewer wav files means a damaged download.
   expected_files: 1588
 
   # Labels ----------------------------------------------------------------

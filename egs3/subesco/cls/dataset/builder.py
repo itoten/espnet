@@ -8,12 +8,12 @@ import os
 import re
 import shutil
 import subprocess
-import zipfile
 from importlib import resources
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Iterator
 
 from espnet3.components.data.dataset_builder import DatasetBuilder
+from espnet3.utils.archive_utils import iter_archive_members, list_archive_members
 from espnet3.utils.config_utils import load_config_with_defaults
 from espnet3.utils.download_utils import download_url
 
@@ -41,56 +41,50 @@ _EMOTION_MAP = {str(k): str(v) for k, v in _CFG["emotion_map"].items()}
 def iter_source_candidates(
     recipe_root: Path, source_dir: str | Path | None = None
 ) -> Iterator[Path]:
-    """Yield the directories that may hold the recordings, in order.
-
-    Each base is tried both directly and with the archive's own subdirectory
-    appended, so an archive unpacked as-is and a flattened copy both resolve.
+    """Yield the directories that may hold the corpus archive, in order.
 
     Args:
         recipe_root: Resolved recipe directory.
         source_dir: Explicit location, tried first when given.
 
     Yields:
-        Path: Candidate corpus roots, most specific first.
+        Path: Candidate directories for ``archive_name``.
     """
-    bases = []
     if source_dir:
-        bases.append(Path(source_dir).expanduser())
+        yield Path(source_dir).expanduser()
     env_value = os.environ.get(str(_CFG["source_env_var"]))
     if env_value:
-        bases.append(Path(env_value).expanduser())
-    bases.append(recipe_root / _CFG["dataset_path"])
-
-    for base in bases:
-        yield base
-        yield base / str(_CFG["archive_subdir"])
+        yield Path(env_value).expanduser()
+    yield recipe_root / _CFG["dataset_path"]
 
 
-def resolve_source_root(
+def resolve_source_archive(
     recipe_root: Path, source_dir: str | Path | None = None
 ) -> Path:
-    """Return the first candidate holding recordings.
+    """Return the first candidate directory's copy of the corpus archive.
 
     Args:
         recipe_root: Resolved recipe directory.
         source_dir: Explicit location, tried first when given.
 
     Returns:
-        Path: Directory holding the WAV files.
+        Path: The archive as published (``archive_name``).
 
     Raises:
-        FileNotFoundError: If no candidate holds any.
+        FileNotFoundError: If no candidate holds the archive.
     """
+    archive_name = str(_CFG["archive_name"])
     checked = []
     for candidate in iter_source_candidates(recipe_root, source_dir):
-        if candidate.is_dir() and any(candidate.glob("*.wav")):
-            return candidate
-        checked.append(str(candidate))
+        archive = candidate / archive_name
+        if archive.is_file():
+            return archive
+        checked.append(str(archive))
     raise FileNotFoundError(
-        "SUBESCO recordings not found. Checked:\n  "
+        "SUBESCO archive not found. Checked:\n  "
         + "\n  ".join(checked)
-        + f"\nSet ${_CFG['source_env_var']} to a corpus root, or let "
-        "`prepare_source` download it."
+        + f"\nSet ${_CFG['source_env_var']} to the directory holding "
+        f"{archive_name}, or let `prepare_source` download it."
     )
 
 
@@ -132,39 +126,15 @@ def _verify_md5(archive: Path, expected: str) -> None:
     logger.info("Checksum verified: %s", actual)
 
 
-def _extract_zip(archive: Path, destination: Path) -> None:
-    """Extract one zip archive into ``destination``.
-
-    Members are checked against the destination first: ``ZipFile.extractall``
-    does not reject absolute paths or ``..`` components on its own.
-
-    Args:
-        archive: Archive to read.
-        destination: Directory to extract into.
-
-    Raises:
-        ValueError: If a member would be written outside ``destination``.
-        zipfile.BadZipFile: If the archive is invalid.
-    """
-    logger.info("Extracting %s", archive.name)
-    destination = destination.resolve()
-    with zipfile.ZipFile(archive) as zf:
-        for name in zf.namelist():
-            if not (destination / name).resolve().is_relative_to(destination):
-                raise ValueError(f"{archive.name} escapes its destination: {name}")
-        zf.extractall(path=destination)
-
-
 def _download_source(destination: Path) -> None:
-    """Fetch, verify and unpack the corpus archive.
+    """Fetch and verify the corpus archive, keeping it as published.
 
     Args:
-        destination: Directory to unpack into.
+        destination: Directory to store the archive in.
 
     Raises:
         urllib.error.URLError: If the download fails.
         ValueError: If the checksum does not match.
-        zipfile.BadZipFile: If the archive cannot be extracted.
     """
     destination.mkdir(parents=True, exist_ok=True)
     archive_name = str(_CFG["archive_name"])
@@ -174,11 +144,23 @@ def _download_source(destination: Path) -> None:
     part = archive_path.with_suffix(archive_path.suffix + ".part")
     logger.info("Downloading %s (about 1.7 GB)", archive_name)
     download_url(url, part, logger=logger)
+    _verify_md5(part, str(_CFG["archive_md5"]))
     part.rename(archive_path)
-    _verify_md5(archive_path, str(_CFG["archive_md5"]))
-    _extract_zip(archive_path, destination)
-    if _CFG.get("remove_archive", False):
-        archive_path.unlink(missing_ok=True)
+
+
+def _wav_members(archive: Path) -> list[PurePosixPath]:
+    """Return the archive's recordings, sorted by name.
+
+    These are the wav files at the archive's root or, when there are none, those
+    directly in its ``archive_subdir`` folder.
+    """
+    by_folder: dict[str, list[PurePosixPath]] = {}
+    for name in list_archive_members(archive):
+        path = PurePosixPath(name)
+        if path.name.endswith(".wav") and len(path.parts) <= 2:
+            by_folder.setdefault(str(path.parent), []).append(path)
+    wavs = by_folder.get(".") or by_folder.get(str(_CFG["archive_subdir"]), [])
+    return sorted(wavs)
 
 
 def parse_filename(name: str) -> dict[str, str] | None:
@@ -200,18 +182,18 @@ def parse_filename(name: str) -> dict[str, str] | None:
     return match.groupdict() if match else None
 
 
-def read_entries(source_root: Path) -> list[dict[str, str]]:
+def read_entries(archive: Path) -> list[dict[str, str]]:
     """Collect the recordings, taking every field from the file name.
 
     Speaker numbers restart within each gender, so the speaker id joins the two:
     ``F_01`` and ``M_01`` are different people.
 
     Args:
-        source_root: Directory holding the WAV files.
+        archive: Corpus archive.
 
     Returns:
-        list[dict[str, str]]: Keys ``utt_id``, ``source``, ``speaker`` and
-        ``label``.
+        list[dict[str, str]]: Keys ``utt_id``, ``source`` (member name),
+        ``speaker`` and ``label``.
 
     Raises:
         ValueError: If a name carries an emotion outside ``emotion_map``, or an
@@ -220,10 +202,8 @@ def read_entries(source_root: Path) -> list[dict[str, str]]:
     """
     entries = []
     skipped = 0
-    excluded = (
-        set(_CFG["duplicate_files"]) if _CFG["exclude_duplicates"] else set()
-    )
-    for wav in sorted(source_root.glob("*.wav")):
+    excluded = set(_CFG["duplicate_files"]) if _CFG["exclude_duplicates"] else set()
+    for wav in _wav_members(archive):
         if wav.name in excluded:
             excluded.discard(wav.name)
             continue
@@ -254,7 +234,7 @@ def read_entries(source_root: Path) -> list[dict[str, str]]:
     if excluded:
         raise ValueError(f"`duplicate_files` names not found: {sorted(excluded)}")
     if not entries:
-        raise FileNotFoundError(f"No SUBESCO audio under {source_root}")
+        raise FileNotFoundError(f"No SUBESCO audio in {archive}")
 
     seen: dict[str, str] = {}
     for entry in entries:
@@ -323,9 +303,9 @@ class SUBESCOBuilder(DatasetBuilder):
         source_dir: str | Path | None = None,
         **_kwargs,
     ) -> bool:
-        """Check whether a directory of recordings is reachable."""
+        """Check whether the SUBESCO archive is reachable."""
         try:
-            resolve_source_root(Path(recipe_dir).resolve(), source_dir)
+            resolve_source_archive(Path(recipe_dir).resolve(), source_dir)
         except FileNotFoundError:
             return False
         return True
@@ -336,7 +316,10 @@ class SUBESCOBuilder(DatasetBuilder):
         source_dir: str | Path | None = None,
         **_kwargs,
     ) -> None:
-        """Download and unpack the corpus unless it is already available.
+        """Download the corpus archive unless it is already available.
+
+        The archive is kept as published; `build()` reads the recordings from
+        it without extracting them.
 
         Args:
             recipe_dir: Recipe directory, used to resolve relative locations.
@@ -344,7 +327,7 @@ class SUBESCOBuilder(DatasetBuilder):
                 variable and the recipe-local download directory.
 
         Raises:
-            FileNotFoundError: If the tree is still incomplete afterwards.
+            FileNotFoundError: If the archive is still missing afterwards.
             ValueError: If the archive fails its checksum.
         """
         recipe_root = Path(recipe_dir).resolve()
@@ -354,7 +337,7 @@ class SUBESCOBuilder(DatasetBuilder):
 
         destination = next(iter_source_candidates(recipe_root, source_dir))
         _download_source(destination)
-        resolve_source_root(recipe_root, source_dir)
+        resolve_source_archive(recipe_root, source_dir)
 
     def is_built(self, recipe_dir: str | Path, **_kwargs) -> bool:
         """Check whether every split manifest already exists."""
@@ -381,7 +364,7 @@ class SUBESCOBuilder(DatasetBuilder):
             subprocess.CalledProcessError: If a resample fails.
         """
         recipe_root = Path(recipe_dir).resolve()
-        source_root = resolve_source_root(recipe_root, source_dir)
+        archive = resolve_source_archive(recipe_root, source_dir)
         data_root = resolve_data_root(recipe_root)
 
         ffmpeg = shutil.which("ffmpeg")
@@ -395,39 +378,50 @@ class SUBESCOBuilder(DatasetBuilder):
         sampling_rate = str(_CFG["sampling_rate"])
         channel = int(_CFG["channel"])
 
-        entries = read_entries(source_root)
+        _verify_md5(archive, str(_CFG["archive_md5"]))
+        entries = read_entries(archive)
         assignment = assign_splits([e["speaker"] for e in entries])
+
+        by_member = {entry["source"]: entry for entry in entries}
+        pending = [
+            name
+            for name, entry in by_member.items()
+            if not (wav_dir / f"{entry['utt_id']}.wav").is_file()
+        ]
+        logger.info("Converting %d recording(s) from %s", len(pending), archive.name)
+        for name, data in iter_archive_members(archive, pending):
+            wav = wav_dir / f"{by_member[name]['utt_id']}.wav"
+            # `-f wav` sets the format, so the `.part` extension is fine.
+            part = wav.with_suffix(wav.suffix + ".part")
+            subprocess.run(
+                [
+                    ffmpeg,
+                    "-i",
+                    "pipe:0",
+                    "-af",
+                    f"pan=mono|c0=c{channel}",
+                    "-ar",
+                    sampling_rate,
+                    "-sample_fmt",
+                    "s16",
+                    "-f",
+                    "wav",
+                    "-y",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    str(part),
+                ],
+                input=data,
+                check=True,
+            )
+            part.replace(wav)
 
         rows: dict[str, list[tuple[str, str, str]]] = {
             split: [] for split in _CFG["manifest_paths"]
         }
         for entry in entries:
             wav = wav_dir / f"{entry['utt_id']}.wav"
-            if not wav.is_file():
-                # `-f wav` sets the format, so the `.part` extension is fine.
-                part = wav.with_suffix(wav.suffix + ".part")
-                subprocess.run(
-                    [
-                        ffmpeg,
-                        "-i",
-                        entry["source"],
-                        "-af",
-                        f"pan=mono|c0=c{channel}",
-                        "-ar",
-                        sampling_rate,
-                        "-sample_fmt",
-                        "s16",
-                        "-f",
-                        "wav",
-                        "-y",
-                        "-hide_banner",
-                        "-loglevel",
-                        "error",
-                        str(part),
-                    ],
-                    check=True,
-                )
-                part.replace(wav)
             rows[assignment[entry["speaker"]]].append(
                 (entry["utt_id"], str(wav.resolve()), entry["label"])
             )

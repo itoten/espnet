@@ -9,7 +9,6 @@ import re
 import shutil
 import subprocess
 import tempfile
-import zipfile
 from collections import Counter
 from importlib import resources
 from pathlib import Path
@@ -19,7 +18,13 @@ from typing import Callable, Iterator
 import numpy as np
 import soundfile as sf
 import yaml
+
 from espnet3.components.data.dataset_builder import DatasetBuilder
+from espnet3.utils.archive_utils import (
+    iter_archive_members,
+    list_archive_members,
+    read_archive_member,
+)
 from espnet3.utils.config_utils import load_config_with_defaults
 from espnet3.utils.download_utils import download_url
 
@@ -41,14 +46,14 @@ _EMOTION_MAP = {str(k): str(v) for k, v in _CFG["emotion_map"].items()}
 def iter_source_candidates(
     recipe_root: Path, source_dir: str | Path | None = None
 ) -> Iterator[Path]:
-    """Yield the directories that may hold the USC-EMO-MRI tree, in order.
+    """Yield the directories that may hold the USC-EMO-MRI archive, in order.
 
     Args:
         recipe_root: Resolved recipe directory.
         source_dir: Explicit location, tried first when given.
 
     Yields:
-        Path: Candidate corpus roots, most specific first.
+        Path: Candidate directories for ``archive_name``.
     """
     if source_dir:
         yield Path(source_dir).expanduser()
@@ -58,34 +63,33 @@ def iter_source_candidates(
     yield recipe_root / _CFG["dataset_path"]
 
 
-def resolve_source_root(
+def resolve_source_archive(
     recipe_root: Path, source_dir: str | Path | None = None
 ) -> Path:
-    """Return the first candidate holding the complete set of recordings.
+    """Return the first candidate directory's copy of the corpus archive.
 
     Args:
         recipe_root: Resolved recipe directory.
         source_dir: Explicit location, tried first when given.
 
     Returns:
-        Path: Corpus root with the speaker directories (``f1`` ... ``m5``) below it.
+        Path: The archive as published (``archive_name``).
 
     Raises:
-        FileNotFoundError: If no candidate holds ``expected_avi`` AVI files.
+        FileNotFoundError: If no candidate holds the archive.
     """
+    archive_name = str(_CFG["archive_name"])
     checked = []
     for candidate in iter_source_candidates(recipe_root, source_dir):
-        if (
-            candidate.is_dir()
-            and sum(1 for _ in candidate.rglob("*.avi")) >= _CFG["expected_avi"]
-        ):
-            return candidate
-        checked.append(str(candidate))
+        archive = candidate / archive_name
+        if archive.is_file():
+            return archive
+        checked.append(str(archive))
     raise FileNotFoundError(
-        "Complete USC-EMO-MRI data not found. Checked:\n  "
+        "USC-EMO-MRI archive not found. Checked:\n  "
         + "\n  ".join(checked)
-        + f"\nSet ${_CFG['source_env_var']} to the extracted directory, or let "
-        "`prepare_source` download it from Zenodo."
+        + f"\nSet ${_CFG['source_env_var']} to the directory holding "
+        f"{archive_name}, or let `prepare_source` download it from Zenodo."
     )
 
 
@@ -104,40 +108,29 @@ def resolve_data_root(recipe_root: Path) -> Path:
     return recipe_root / _CFG["data_path"]
 
 
-def _extract_members(archive: Path, destination: Path) -> None:
-    """Extract the AVI and label files of the archive into ``destination``.
-
-    Args:
-        archive: ``.zip`` archive to read.
-        destination: Directory to extract into.
+def _verify_md5(archive: Path) -> None:
+    """Check the archive against the checksum the Zenodo record lists.
 
     Raises:
-        zipfile.BadZipFile: If the archive is invalid.
-        ValueError: If a member would be written outside ``destination``.
+        ValueError: If the MD5 checksum does not match.
     """
-    logger.info("Extracting %s", archive.name)
-    root = destination.resolve()
-    with zipfile.ZipFile(archive) as zf:
-        for member in zf.namelist():
-            if member.startswith("__MACOSX/") or member.endswith("/"):
-                continue
-            if not (member.lower().endswith(".avi") or "/labels/" in member):
-                continue
-            if not (root / member).resolve().is_relative_to(root):
-                raise ValueError(f"Unsafe path in archive: {member}")
-            zf.extract(member, destination)
+    md5 = hashlib.md5()
+    with archive.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 24), b""):
+            md5.update(chunk)
+    if md5.hexdigest() != str(_CFG["archive_md5"]):
+        raise ValueError(f"MD5 mismatch for {archive.name}: {md5.hexdigest()}")
 
 
 def _download_source(destination: Path) -> None:
-    """Fetch the archive and unpack the AVI and label files.
+    """Fetch and verify the archive, keeping it as published.
 
     Args:
-        destination: Directory to unpack into.
+        destination: Directory to store the archive in.
 
     Raises:
         urllib.error.URLError: If the download fails.
         ValueError: If the MD5 checksum does not match.
-        zipfile.BadZipFile: If the archive cannot be extracted.
     """
     destination.mkdir(parents=True, exist_ok=True)
     archive_name = str(_CFG["archive_name"])
@@ -145,47 +138,63 @@ def _download_source(destination: Path) -> None:
     archive_path = destination / archive_name
     part = archive_path.with_suffix(archive_path.suffix + ".part")
     download_url(str(_CFG["archive_url"]), part, logger=logger)
-    md5 = hashlib.md5()
-    with part.open("rb") as fh:
-        for chunk in iter(lambda: fh.read(1 << 24), b""):
-            md5.update(chunk)
-    if md5.hexdigest() != str(_CFG["archive_md5"]):
-        raise ValueError(f"MD5 mismatch for {archive_name}: {md5.hexdigest()}")
+    _verify_md5(part)
     part.rename(archive_path)
-    _extract_members(archive_path, destination)
-    if _CFG.get("remove_archive", False):
-        archive_path.unlink(missing_ok=True)
 
 
-def _read_table(path: Path) -> list[list[str]]:
-    """Return the tab-separated rows of ``path`` without the header line."""
-    lines = path.read_text(encoding="utf-8").splitlines()
+def _read_table(archive: Path, member: str) -> list[list[str]]:
+    """Return the tab-separated rows of ``member`` without the header line."""
+    lines = read_archive_member(archive, member).decode("utf-8").splitlines()
     return [line.split("\t") for line in lines[1:] if line.strip()]
 
 
-def read_entries(source_root: Path) -> list[dict]:
+def read_entries(archive: Path) -> list[dict]:
     """Collect the labelled utterances of every speaker.
 
     Utterances with no ``meta`` row (no label) or with an emotion ID outside
     ``emotion_map`` are dropped and counted in the log.
 
     Args:
-        source_root: Directory holding the speaker directories somewhere below it.
+        archive: Corpus archive.
 
     Returns:
-        list[dict]: Keys ``utt_id``, ``speaker``, ``avi``, ``start``, ``end``
-        and ``label``.
+        list[dict]: Keys ``utt_id``, ``speaker``, ``avi`` (member name),
+        ``start``, ``end`` and ``label``.
 
     Raises:
         ValueError: If an utterance id repeats or its AVI file is missing.
-        FileNotFoundError: If no utterance is found.
+        FileNotFoundError: If the archive holds fewer than ``expected_avi`` AVI
+            files, or no utterance is found.
     """
+    members = [
+        name
+        for name in list_archive_members(archive)
+        if not name.startswith("__MACOSX/")
+    ]
+    n_avi = sum(1 for name in members if name.endswith(".avi"))
+    if n_avi < int(_CFG["expected_avi"]):
+        raise FileNotFoundError(
+            f"{archive} holds {n_avi} AVI file(s); expected {_CFG['expected_avi']}. "
+            "Download it again."
+        )
+    member_set = set(members)
+    label_dirs = sorted(
+        {
+            Path(name).parent
+            for name in members
+            if Path(name).parent.name == "labels"
+            and Path(name).name in ("meta", "utt_time_stamp")
+        }
+    )
     entries = []
     dropped: Counter = Counter()
-    for label_dir in sorted(source_root.rglob("labels")):
+    for label_dir in label_dirs:
         speaker = label_dir.parent.name
-        emotion_of = {row[0]: row[1] for row in _read_table(label_dir / "meta")}
-        for row in _read_table(label_dir / "utt_time_stamp"):
+        emotion_of = {
+            row[0]: row[1]
+            for row in _read_table(archive, (label_dir / "meta").as_posix())
+        }
+        for row in _read_table(archive, (label_dir / "utt_time_stamp").as_posix()):
             # One speaker's file has the id and AVI-name columns swapped.
             utt, base = (
                 (row[0], row[1]) if UTT_ID_RE.search(row[0]) else (row[1], row[0])
@@ -196,14 +205,14 @@ def read_entries(source_root: Path) -> list[dict]:
             if emotion_of[utt] not in _EMOTION_MAP:
                 dropped[f"emotion ID {emotion_of[utt]}"] += 1
                 continue
-            avi = label_dir.parent / "avi" / f"{base}_withaudio.avi"
-            if not avi.is_file():
+            avi = (label_dir.parent / "avi" / f"{base}_withaudio.avi").as_posix()
+            if avi not in member_set:
                 raise ValueError(f"AVI file missing for {utt}: {avi}")
             entries.append(
                 {
                     "utt_id": f"usc-emo-mri-{speaker}-{utt}",
                     "speaker": speaker,
-                    "avi": str(avi),
+                    "avi": avi,
                     "start": row[2],
                     "end": row[3],
                     "label": _EMOTION_MAP[emotion_of[utt]],
@@ -212,7 +221,7 @@ def read_entries(source_root: Path) -> list[dict]:
     if dropped:
         logger.warning("Dropped utterances: %s", dict(dropped))
     if not entries:
-        raise FileNotFoundError(f"No USC-EMO-MRI utterance under {source_root}")
+        raise FileNotFoundError(f"No USC-EMO-MRI utterance in {archive}")
     names = Counter(e["utt_id"] for e in entries)
     duplicated = [name for name, n in names.items() if n > 1]
     if duplicated:
@@ -320,9 +329,9 @@ class UscEmoMriBuilder(DatasetBuilder):
         source_dir: str | Path | None = None,
         **_kwargs,
     ) -> bool:
-        """Check whether a USC-EMO-MRI source tree is reachable."""
+        """Check whether the corpus archive is reachable."""
         try:
-            resolve_source_root(Path(recipe_dir).resolve(), source_dir)
+            resolve_source_archive(Path(recipe_dir).resolve(), source_dir)
         except FileNotFoundError:
             return False
         return True
@@ -333,7 +342,10 @@ class UscEmoMriBuilder(DatasetBuilder):
         source_dir: str | Path | None = None,
         **_kwargs,
     ) -> None:
-        """Download and unpack the corpus unless it is already available.
+        """Download the corpus archive unless it is already available.
+
+        The archive is kept as published; `build()` reads the AVI and label
+        files from it without extracting it.
 
         Args:
             recipe_dir: Recipe directory, used to resolve relative locations.
@@ -341,7 +353,8 @@ class UscEmoMriBuilder(DatasetBuilder):
                 variable and the recipe-local download directory.
 
         Raises:
-            FileNotFoundError: If the tree is still incomplete afterwards.
+            FileNotFoundError: If the archive is still missing afterwards.
+            ValueError: If the archive fails its checksum.
         """
         recipe_root = Path(recipe_dir).resolve()
         if self.is_source_prepared(recipe_dir, source_dir):
@@ -350,7 +363,7 @@ class UscEmoMriBuilder(DatasetBuilder):
 
         destination = next(iter_source_candidates(recipe_root, source_dir))
         _download_source(destination)
-        resolve_source_root(recipe_root, source_dir)
+        resolve_source_archive(recipe_root, source_dir)
 
     def is_built(self, recipe_dir: str | Path, **_kwargs) -> bool:
         """Check whether every split manifest already exists."""
@@ -377,7 +390,7 @@ class UscEmoMriBuilder(DatasetBuilder):
             subprocess.CalledProcessError: If a conversion fails.
         """
         recipe_root = Path(recipe_dir).resolve()
-        source_root = resolve_source_root(recipe_root, source_dir)
+        archive = resolve_source_archive(recipe_root, source_dir)
         data_root = resolve_data_root(recipe_root)
 
         ffmpeg = shutil.which("ffmpeg")
@@ -391,53 +404,76 @@ class UscEmoMriBuilder(DatasetBuilder):
         use_enhancement = bool(enhancement["enabled"])
         enhance = None
 
-        entries = read_entries(source_root)
+        _verify_md5(archive)
+        entries = read_entries(archive)
         assignment = assign_splits(entries)
+
+        by_avi: dict[str, list[dict]] = {}
+        for entry in entries:
+            if not (wav_dir / f"{entry['utt_id']}.wav").is_file():
+                by_avi.setdefault(entry["avi"], []).append(entry)
+        logger.info(
+            "Converting %d utterance(s) from %d AVI file(s) in %s",
+            sum(len(v) for v in by_avi.values()),
+            len(by_avi),
+            archive.name,
+        )
+        for avi, data in iter_archive_members(archive, by_avi):
+            # ffmpeg seeks inside the AVI, so each one is written to a
+            # temporary file, removed once its utterances are cut.
+            with tempfile.NamedTemporaryFile(suffix=".avi", dir=wav_dir) as source:
+                source.write(data)
+                source.flush()
+                for entry in by_avi[avi]:
+                    wav = wav_dir / f"{entry['utt_id']}.wav"
+                    part = wav.with_suffix(wav.suffix + ".part")
+                    subprocess.run(
+                        [
+                            ffmpeg,
+                            "-i",
+                            source.name,
+                            "-ss",
+                            entry["start"],
+                            "-to",
+                            entry["end"],
+                            "-vn",
+                            "-ac",
+                            "1",
+                            "-ar",
+                            sampling_rate,
+                            "-f",
+                            "wav",
+                            "-c:a",
+                            "pcm_f32le" if use_enhancement else "pcm_s16le",
+                            "-y",
+                            "-hide_banner",
+                            "-loglevel",
+                            "error",
+                            str(part),
+                        ],
+                        check=True,
+                    )
+                    if use_enhancement:
+                        if enhance is None:
+                            enhance = load_enhancer(
+                                str(enhancement["model_tag"]),
+                                float(enhancement["enhanced_weight"]),
+                            )
+                        wave, rate = sf.read(part, dtype="float32")
+                        sf.write(
+                            part,
+                            enhance(wave, rate),
+                            rate,
+                            subtype="PCM_16",
+                            format="WAV",
+                        )
+                    part.replace(wav)
 
         rows: dict[str, list[tuple[str, str, str]]] = {
             split: [] for split in _CFG["manifest_paths"]
         }
         for entry in entries:
             wav = wav_dir / f"{entry['utt_id']}.wav"
-            if not wav.is_file():
-                part = wav.with_suffix(wav.suffix + ".part")
-                subprocess.run(
-                    [
-                        ffmpeg,
-                        "-i",
-                        entry["avi"],
-                        "-ss",
-                        entry["start"],
-                        "-to",
-                        entry["end"],
-                        "-vn",
-                        "-ac",
-                        "1",
-                        "-ar",
-                        sampling_rate,
-                        "-f",
-                        "wav",
-                        "-c:a",
-                        "pcm_f32le" if use_enhancement else "pcm_s16le",
-                        "-y",
-                        "-hide_banner",
-                        "-loglevel",
-                        "error",
-                        str(part),
-                    ],
-                    check=True,
-                )
-                if use_enhancement:
-                    if enhance is None:
-                        enhance = load_enhancer(
-                            str(enhancement["model_tag"]),
-                            float(enhancement["enhanced_weight"]),
-                        )
-                    wave, rate = sf.read(part, dtype="float32")
-                    sf.write(
-                        part, enhance(wave, rate), rate, subtype="PCM_16", format="WAV"
-                    )
-                part.replace(wav)
             rows[assignment[entry["utt_id"]]].append(
                 (entry["utt_id"], str(wav.resolve()), entry["label"])
             )

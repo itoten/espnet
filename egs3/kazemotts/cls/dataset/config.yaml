@@ -1,6 +1,9 @@
 builder:
   # Source layout ---------------------------------------------------------
-  # `EmoKaz/<narrator>/<train|eval>/<narrator>_<emotion>_<id>.wav`.
+  # The published zip is kept as it is and read without extracting it. Its
+  # recordings are `EmoKaz/<narrator>/<train|eval>/<narrator>_<emotion>_<id>.wav`.
+  # Point `KAZEMOTTS` at the directory holding `archive_name`, or let the recipe
+  # download it into `<recipe_dir>/download`.
   source_env_var: KAZEMOTTS
   dataset_path: download
 
@@ -10,9 +13,8 @@ builder:
   archive_url: https://huggingface.co/datasets/issai/KazEmoTTS/resolve/main/EmoKaz.zip
   archive_name: EmoKaz.zip
   sha256: 077b52c53220404884a0084b67f2033374609df642348394b0ce76aee8833820
-  # 54,760 WAV files; fewer means an interrupted extraction.
+  # 54,760 WAV files; fewer means a damaged download.
   expected_files: 54760
-  remove_archive: true
 
   # Labels ----------------------------------------------------------------
   # The file name's emotion to manifest label.

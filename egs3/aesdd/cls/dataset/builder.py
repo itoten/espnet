@@ -365,7 +365,7 @@ class AESDDBuilder(DatasetBuilder):
         source_dir: str | Path | None = None,
         **_kwargs,
     ) -> None:
-        """Download and unpack the corpus unless it is already available.
+        """Download the corpus unless it is already available.
 
         Args:
             recipe_dir: Recipe directory, used to resolve relative locations.

@@ -1,21 +1,24 @@
 builder:
   # Source layout ---------------------------------------------------------
-  # `<Angry|Calm|Happy|Sad>/<speaker>_<emotion>_<word>.wav`, e.g.
-  # `Angry/1157_kz_acik.wav`. The speaker number is the file name's first field.
+  # The repository zip is kept as it is and read without extracting it. Its
+  # recordings are `<repo>/Sound Source/<Angry|Calm|Happy|Sad>/
+  # <speaker>_<emotion>_<word>.wav`, e.g. `Angry/1157_kz_acik.wav`. The speaker
+  # number is the file name's first field. Point `TUREVDB` at the directory
+  # holding `archive_name`, or let the recipe download it into
+  # `<recipe_dir>/download`.
   source_env_var: TUREVDB
   dataset_path: download
 
   # Download --------------------------------------------------------------
   # The authors' GitHub repository Xeonen/TurEV-DB, pinned to its latest
-  # commit. Only the WAV files under `Sound Source/` are extracted; the
-  # rest is spectrograms and model outputs. The README says CC BY-NC-ND 4.0,
+  # commit. Only the WAV files under `Sound Source/` are read; the rest is
+  # spectrograms and model outputs. The README says CC BY-NC-ND 4.0,
   # while the repository's LICENSE file is the GNU GPL v3.
   download_url: https://github.com/Xeonen/TurEV-DB/archive/be9873eccbc40538acbeb5e67c718bda96763cf3.zip
   archive_name: turevdb.zip
   archive_wav_dir: Sound Source
-  # Fewer files means an interrupted extraction.
+  # Fewer files means a damaged download.
   expected_files: 1735
-  remove_archive: true
 
   # Labels ----------------------------------------------------------------
   # The file name's emotion code to manifest label. The folder the file sits

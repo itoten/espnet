@@ -3,8 +3,10 @@ builder:
   # The corpus ships one flat directory of 44.1 kHz mono WAV named
   # `<gender><speaker>_<emotion>_<sentence><session>_<repetition>.wav`, each
   # with a sidecar .txt holding the prompt. The labels come from the file
-  # names; no annotation file is read. Point `JLCORPUS` at a directory holding
-  # `audio_subdir`, or let the recipe download into `<recipe_dir>/download`.
+  # names; no annotation file is read. The Kaggle zip is kept as it is and the
+  # recordings are read from `audio_subdir` inside it, without extracting.
+  # Point `JLCORPUS` at the directory holding `archive_name`, or let the recipe
+  # download it into `<recipe_dir>/download`.
   source_env_var: JLCORPUS
   dataset_path: download
   audio_subdir: Raw JL corpus (unchecked and unannotated)/JL(wav+txt)
@@ -13,8 +15,10 @@ builder:
   # The GitHub repository holds only the supporting documents -- the audio is
   # too large for it -- so the corpus comes from Kaggle, which needs an API
   # token. `egs2/l3das22/enh1/local/data.sh` fetches its corpus the same way.
+  # The CLI names the zip `archive_name`; a zip fetched by hand from the web
+  # page also works once renamed to it. Kaggle publishes no checksum.
   kaggle_dataset: tli725/jl-corpus
-  remove_archive: true
+  archive_name: jl-corpus.zip
 
   # Labels ----------------------------------------------------------------
   # Five primary emotions and five secondary ones, 240 utterances each. The

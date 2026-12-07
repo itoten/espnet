@@ -7,7 +7,6 @@ import logging
 import os
 import shutil
 import subprocess
-import tarfile
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from importlib import resources
@@ -15,6 +14,7 @@ from pathlib import Path
 from typing import Iterator
 
 from espnet3.components.data.dataset_builder import DatasetBuilder
+from espnet3.utils.archive_utils import iter_archive_members
 from espnet3.utils.config_utils import load_config_with_defaults
 
 logger = logging.getLogger(__name__)
@@ -55,97 +55,77 @@ def iter_source_candidates(
 def resolve_source_root(
     recipe_root: Path, source_dir: str | Path | None = None
 ) -> Path:
-    """Return the first candidate holding the metadata and the extracted audio.
+    """Return the first candidate holding the metadata and every audio archive.
 
     Args:
         recipe_root: Resolved recipe directory.
         source_dir: Explicit location, tried first when given.
 
     Returns:
-        Path: Directory holding ``metadata.jsonl`` and ``audio/<split>/``.
+        Path: Directory holding ``metadata.jsonl`` and
+        ``data/<split>/*.tar.gz`` as published.
 
     Raises:
         FileNotFoundError: If no candidate is complete.
     """
     checked = []
+    names = [str(_CFG["metadata_file"])] + [str(n) for n in _CFG["archives"]]
     for candidate in iter_source_candidates(recipe_root, source_dir):
-        if (candidate / _CFG["metadata_file"]).is_file() and (
-            candidate / _CFG["audio_dir"] / ".extracted"
-        ).is_file():
+        missing = [n for n in names if not (candidate / n).is_file()]
+        if not missing:
             return candidate
-        checked.append(str(candidate))
+        checked.append(f"{candidate} ({len(missing)} missing, e.g. {missing[0]})")
     raise FileNotFoundError(
-        "MultiDialog audio not found. Checked:\n  "
+        "MultiDialog files not found. Checked:\n  "
         + "\n  ".join(checked)
         + f"\nSet ${_CFG['source_env_var']} to a directory holding "
-        "`metadata.jsonl` and the extracted audio, or let `prepare_source` "
-        "download them."
+        "`metadata.jsonl` and the `data/<split>/*.tar.gz` archives, or let "
+        "`prepare_source` download them."
     )
 
 
-def _hf_files() -> list[dict]:
-    url = f"https://huggingface.co/api/datasets/{_CFG['hf_repo']}?blobs=true"
-    with urllib.request.urlopen(url, timeout=60) as response:
-        return json.load(response)["siblings"]
-
-
 def _fetch(name: str, size: int, destination: Path, attempts: int = 5) -> None:
-    """Download one repository file, resuming a partial download."""
+    """Download one repository file, resuming a partial ``.part`` download."""
     target = destination / name
+    if target.is_file():
+        return
     target.parent.mkdir(parents=True, exist_ok=True)
-    url = f"https://huggingface.co/datasets/{_CFG['hf_repo']}/resolve/main/{name}"
+    part = target.with_suffix(target.suffix + ".part")
+    url = (
+        f"https://huggingface.co/datasets/{_CFG['hf_repo']}/resolve/"
+        f"{_CFG['hf_revision']}/{name}"
+    )
     for _ in range(attempts):
-        have = target.stat().st_size if target.is_file() else 0
+        have = part.stat().st_size if part.is_file() else 0
         if have == size:
-            return
+            break
         request = urllib.request.Request(
             url, headers={"Range": f"bytes={have}-"} if have else {}
         )
         try:
             with urllib.request.urlopen(request, timeout=120) as response:
-                with target.open("ab" if have else "wb") as fh:
+                with part.open("ab" if have else "wb") as fh:
                     shutil.copyfileobj(response, fh, 1 << 20)
         except OSError as err:
             logger.warning("Retrying %s: %s", name, err)
-    if target.stat().st_size != size:
+    if not part.is_file() or part.stat().st_size != size:
         raise ValueError(f"Incomplete download: {name}")
+    part.rename(target)
 
 
 def _download_source(destination: Path) -> None:
-    """Fetch the metadata and the audio archives of the Hugging Face dataset.
+    """Fetch the metadata and the audio archives, kept as published.
 
-    Files that already have the listed size are kept.
+    Files already present are kept.
 
     Raises:
         ValueError: If a file does not reach its listed size.
     """
-    files = [
-        f
-        for f in _hf_files()
-        if f["rfilename"] == _CFG["metadata_file"]
-        or (
-            f["rfilename"].startswith(f"{_CFG['archive_dir']}/")
-            and f["rfilename"].endswith(".tar.gz")
-        )
-    ]
-    for entry in files:
-        _fetch(entry["rfilename"], int(entry["size"]), destination)
-        logger.info("Downloaded %s", entry["rfilename"])
-
-
-def _extract_archives(source_root: Path) -> None:
-    """Extract ``data/<split>/*.tar.gz`` into ``audio/<split>/``."""
-    audio_root = source_root / _CFG["audio_dir"]
-    marker = audio_root / ".extracted"
-    if marker.is_file():
-        return
-    for archive in sorted((source_root / _CFG["archive_dir"]).glob("*/*.tar.gz")):
-        out = audio_root / archive.parent.name
-        out.mkdir(parents=True, exist_ok=True)
-        with tarfile.open(archive) as tar:
-            tar.extractall(out, filter="data")
-        logger.info("Extracted %s", archive.name)
-    marker.write_text("done\n")
+    files = {str(_CFG["metadata_file"]): int(_CFG["metadata_size"])}
+    files.update({str(k): int(v) for k, v in _CFG["archives"].items()})
+    for name, size in files.items():
+        _fetch(name, size, destination)
+        logger.info("Downloaded %s", name)
 
 
 def resolve_data_root(recipe_root: Path) -> Path:
@@ -183,19 +163,19 @@ def _drop_duplicates(entries: list[dict[str, str]]) -> list[dict[str, str]]:
 
 
 def read_entries(source_root: Path) -> list[dict[str, str]]:
-    """Read the metadata and match each row to its audio file.
+    """Read the metadata into one row per utterance.
 
     Args:
         source_root: Directory returned by :func:`resolve_source_root`.
 
     Returns:
-        list[dict[str, str]]: Keys ``utt_id``, ``source``, ``speaker``,
-        ``split`` and ``label``.
+        list[dict[str, str]]: Keys ``utt_id``, ``source`` (the ``audpath`` of
+        the metadata: ``<split dir>/<member name in that split's archives>``),
+        ``speaker``, ``split`` and ``label``.
 
     Raises:
         ValueError: If a label or split is unknown, there are fewer than
             ``expected_rows`` rows, or an id of ``conflicting_ids`` is absent.
-        FileNotFoundError: If an audio file listed in the metadata is missing.
     """
     with (source_root / _CFG["metadata_file"]).open(encoding="utf-8") as fh:
         rows = [json.loads(line) for line in fh if line.strip()]
@@ -204,7 +184,6 @@ def read_entries(source_root: Path) -> list[dict[str, str]]:
             f"metadata has {len(rows)} rows, expected {_CFG['expected_rows']}"
         )
 
-    audio_root = source_root / _CFG["audio_dir"]
     entries = []
     for row in rows:
         if row["emotion"] not in _EMOTION_MAP:
@@ -214,14 +193,11 @@ def read_entries(source_root: Path) -> list[dict[str, str]]:
         split_dir = row["audpath"].split("/", 1)[0]
         if split_dir not in _SPLIT_MAP:
             raise ValueError(f"Unknown split {split_dir!r}")
-        wav = audio_root / row["audpath"]
-        if not wav.is_file():
-            raise FileNotFoundError(f"Audio listed in the metadata is missing: {wav}")
         stem = Path(row["file_name"]).stem
         entries.append(
             {
                 "utt_id": f"multidialog-{stem}",
-                "source": str(wav),
+                "source": row["audpath"],
                 "speaker": stem[-1],
                 "split": _SPLIT_MAP[split_dir],
                 "label": _MERGE_LABELS.get(
@@ -245,8 +221,9 @@ def read_entries(source_root: Path) -> list[dict[str, str]]:
 class MultidialogBuilder(DatasetBuilder):
     """Prepare MultiDialog for the classification recipe.
 
-    `prepare_source` downloads and extracts the audio archives. `build()`
-    converts every utterance to 16 kHz mono and writes one manifest per split:
+    `prepare_source` downloads the audio archives and keeps them as published.
+    `build()` reads the utterances straight from them, converts every one to
+    16 kHz mono and writes one manifest per split:
     train, the two validation sets together, and the two test sets together.
     """
 
@@ -271,7 +248,7 @@ class MultidialogBuilder(DatasetBuilder):
         source_dir: str | Path | None = None,
         **_kwargs,
     ) -> None:
-        """Download and extract the corpus unless it is already available.
+        """Download the corpus unless it is already available.
 
         Args:
             recipe_dir: Recipe directory, used to resolve relative locations.
@@ -279,7 +256,7 @@ class MultidialogBuilder(DatasetBuilder):
                 variable and the recipe-local download directory.
 
         Raises:
-            FileNotFoundError: If the tree is still incomplete afterwards.
+            FileNotFoundError: If a file is still missing afterwards.
         """
         recipe_root = Path(recipe_dir).resolve()
         if self.is_source_prepared(recipe_dir, source_dir):
@@ -287,7 +264,6 @@ class MultidialogBuilder(DatasetBuilder):
             return
         destination = next(iter_source_candidates(recipe_root, source_dir))
         _download_source(destination)
-        _extract_archives(destination)
         resolve_source_root(recipe_root, source_dir)
 
     def is_built(self, recipe_dir: str | Path, **_kwargs) -> bool:
@@ -328,35 +304,62 @@ class MultidialogBuilder(DatasetBuilder):
         wav_dir.mkdir(parents=True, exist_ok=True)
         sampling_rate = str(_CFG["sampling_rate"])
 
-        def convert(entry: dict[str, str]) -> Path:
-            wav = wav_dir / f"{entry['utt_id']}.wav"
-            if not wav.is_file():
-                part = wav.with_suffix(wav.suffix + ".part")
-                subprocess.run(
-                    [
-                        ffmpeg,
-                        "-i",
-                        entry["source"],
-                        "-ac",
-                        "1",
-                        "-ar",
-                        sampling_rate,
-                        "-f",
-                        "wav",
-                        "-y",
-                        "-hide_banner",
-                        "-loglevel",
-                        "error",
-                        str(part),
-                    ],
-                    check=True,
-                )
-                part.replace(wav)
-            return wav
+        def convert(item: tuple[Path, bytes]) -> None:
+            wav, audio = item
+            part = wav.with_suffix(wav.suffix + ".part")
+            subprocess.run(
+                [
+                    ffmpeg,
+                    "-i",
+                    "pipe:0",
+                    "-ac",
+                    "1",
+                    "-ar",
+                    sampling_rate,
+                    "-f",
+                    "wav",
+                    "-y",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    str(part),
+                ],
+                input=audio,
+                check=True,
+            )
+            part.replace(wav)
 
         entries = read_entries(source_root)
-        with ThreadPoolExecutor(int(_CFG["convert_workers"])) as pool:
-            wavs = list(pool.map(convert, entries))
+        wavs = [wav_dir / f"{entry['utt_id']}.wav" for entry in entries]
+        # `audpath` is `<split dir>/<member>`; the members of
+        # `data/<split dir>/*.tar.gz` are named relative to that split dir.
+        pending = {
+            entry["source"]: wav
+            for entry, wav in zip(entries, wavs)
+            if not wav.is_file()
+        }
+        found = set()
+        workers = int(_CFG["convert_workers"])
+        with ThreadPoolExecutor(workers) as pool:
+            for archive in _CFG["archives"]:
+                split_dir = Path(str(archive)).parent.name
+                batch = []
+                for name, data in iter_archive_members(source_root / str(archive)):
+                    audpath = f"{split_dir}/{name}"
+                    if audpath not in pending or audpath in found:
+                        continue
+                    found.add(audpath)
+                    batch.append((pending[audpath], data))
+                    if len(batch) == 4 * workers:
+                        list(pool.map(convert, batch))
+                        batch = []
+                list(pool.map(convert, batch))
+        missing = pending.keys() - found
+        if missing:
+            raise FileNotFoundError(
+                f"{len(missing)} audio file(s) listed in the metadata are not in "
+                f"the archives, e.g. {min(missing)}"
+            )
 
         rows: dict[str, list[tuple[str, str, str]]] = {
             split: [] for split in _CFG["manifest_paths"]

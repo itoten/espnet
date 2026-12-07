@@ -25,7 +25,7 @@ with ffmpeg.
 Two environment variables control where the data lives. Both are optional and
 default to `download/` and `data/` under the recipe.
 
-- `BANGLASER` — the directory holding the extracted audio, or where to download it to
+- `BANGLASER` — the directory holding `t9h6p943xy-5.zip` (kept as downloaded, not extracted), or where to download it to
 - `BANGLASER_OUTPUT` — where the resampled audio and manifests are written
 
 ## The data
@@ -70,8 +70,10 @@ How these were counted: the third field of the RAVDESS-style file name `<mode>-<
 ## Download
 
 `prepare_source` downloads the archive that Mendeley Data builds on request
-(446 MB) and extracts the WAV files. The corpus is CC BY 4.0. Mendeley publishes no
-checksum for it, so completeness is checked by counting the 1,467 files.
+(`t9h6p943xy-5.zip`, 446 MB) and keeps it as it is; `create_dataset` reads the
+WAV files straight from the zip. The corpus is CC BY 4.0. Mendeley publishes no
+checksum for it, so the byte size is checked and completeness is checked by
+counting the 1,467 files.
 
 ## Splits
 

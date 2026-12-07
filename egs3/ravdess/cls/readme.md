@@ -20,7 +20,7 @@ mono with ffmpeg.
 Two environment variables control where the data lives. Both are optional and
 default to `download/` and `data/` under the recipe.
 
-- `RAVDESS` — an existing `Actor_NN/` tree, or where to download it to
+- `RAVDESS` — the directory holding `Audio_Speech_Actors_01-24.zip` (kept as downloaded, not extracted), or where to download it to
 - `RAVDESS_OUTPUT` — where the resampled audio and manifests are written
 
 ## The data
@@ -65,8 +65,10 @@ How these were counted: the third field of the file name `<modality>-<channel>-<
 
 ## Download
 
-`prepare_source` downloads `Audio_Speech_Actors_01-24.zip` (208 MB) from
-[Zenodo](https://zenodo.org/records/1188976). The corpus is CC BY-NC-SA 4.0.
+`prepare_source` downloads `Audio_Speech_Actors_01-24.zip` (208 MB, md5 checked)
+from [Zenodo](https://zenodo.org/records/1188976) and keeps it as it is;
+`create_dataset` reads the recordings straight from the zip. The corpus is
+CC BY-NC-SA 4.0.
 
 ## Splits
 

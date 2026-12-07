@@ -1,8 +1,11 @@
 builder:
   # Source layout ---------------------------------------------------------
+  # The published zip is kept as it is and read without extracting it. Its
+  # recordings are
   # `Actor_<n><Dialect>/<prefix><sample>-<emotion>-<dialect>-<actor>.wav`, e.g.
   # `Actor_3Baleswari/a58-01-02-07.wav`. One file (`sr102-06-10.wav`) has no
-  # dialect field.
+  # dialect field. Point `SITB_OSED` at the directory holding `archive_name`,
+  # or let the recipe download it into `<recipe_dir>/download`.
   source_env_var: SITB_OSED
   dataset_path: download
 
@@ -11,9 +14,8 @@ builder:
   archive_name: SITB-OSED.zip
   archive_url: https://zenodo.org/api/records/16210020/files/SITB-OSED.zip/content
   archive_md5: 0b32441a9348b908a6c3ebfabb4876d7
-  # Fewer files means an interrupted extraction.
+  # Fewer files means a damaged download.
   expected_files: 12110
-  remove_archive: true
 
   # Labels ----------------------------------------------------------------
   # The emotion code (second field of the file name) to manifest label.

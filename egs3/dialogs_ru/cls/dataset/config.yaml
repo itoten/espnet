@@ -1,9 +1,13 @@
 builder:
   # Source layout ---------------------------------------------------------
-  # `<source>/wavs/*.wav` and the pipe-delimited (`|`) split files
-  # `<source>/{train,val,test}.csv`, columns
+  # The release is about 10,000 single files, so it is kept packed in one
+  # uncompressed tar (`archive_name`) whose members are named by their
+  # repository path: `wavs/*.wav` and the pipe-delimited (`|`) split files
+  # `{train,val,test}.csv`, columns
   # `audio_path|speaker_id|text|emotion|emotion_on_russian|accent_text|duration`.
-  # `audio_path` is relative to the source root (`wavs/<name>.wav`).
+  # `audio_path` is the member name (`wavs/<name>.wav`). Point `DIALOGS_RU` at
+  # the directory holding the tar; the audio is read from it without
+  # extracting.
   #
   # The release is incomplete: the split files list 11,796 utterances, but
   # `wavs/` of the pinned revision holds only 9,996 files (counted from the
@@ -14,13 +18,15 @@ builder:
   missing_audio_expected: 1800
   source_env_var: DIALOGS_RU
   dataset_path: download
+  archive_name: dialogs_ru_001.tar
 
   # Download --------------------------------------------------------------
   # Hugging Face dataset langswap/dialogs-ru-emotional-conversations at a
   # pinned commit (open, no login; OpenRAIL, see LICENSE.md). Only the audio
   # and the split files are fetched: `metadata.csv` (the three splits
   # together) and `preview.parquet` (60 sample clips with embedded audio)
-  # are not needed.
+  # are not needed. `prepare_source` downloads them into a staging folder,
+  # packs them into `archive_name` and removes the folder.
   hf_repo: langswap/dialogs-ru-emotional-conversations
   hf_revision: a74ff44d8d27ca3d21098ea3ed4d31a32923fbdd
   allow_patterns:

@@ -1,16 +1,20 @@
 builder:
   # Source layout ---------------------------------------------------------
   # `<emotion dir>/[<intensity dir>/]<actor>-<emotion>-<intensity>-<sentence>.wav`.
-  # The directory names are French; only the file name is parsed.
+  # The directory names are French; only the file name is parsed. The
+  # published zip is kept as it is and read without extracting it. Point `CAFE`
+  # at the directory holding `archive_name`, or let the recipe download it into
+  # `<recipe_dir>/download`.
   source_env_var: CAFE
   dataset_path: download
 
   # Download --------------------------------------------------------------
   # Zenodo record 1478765, CC BY-NC-SA 4.0. Only the 48 kHz / 16-bit release;
-  # the two 192 kHz / 24-bit archives hold the same recordings.
+  # the two 192 kHz / 24-bit archives hold the same recordings. The md5 is the
+  # one the Zenodo record lists.
   base_url: https://zenodo.org/api/records/1478765/files
   archive_name: CaFE_48k.zip
-  remove_archive: true
+  archive_md5: 5153e8093056174d41bc0afbb4c11d64
 
   # Labels ----------------------------------------------------------------
   # The file name's one-letter emotion code to manifest label.

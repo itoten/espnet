@@ -26,7 +26,7 @@ unbalanced (1,885 `selftalk` down to 3 `greeting`).
 Two environment variables control where the data lives. Both are optional and
 default to `download/` and `data/` under the recipe.
 
-- `RECANVO` — the directory holding the extracted wav files and `dataset_file_directory.csv`, or where to download them to
+- `RECANVO` — the directory holding `ReCANVo.zip` (kept as downloaded, not extracted), or where to download it to
 - `RECANVO_OUTPUT` — where the converted audio and manifests are written
 
 ## The data
@@ -89,8 +89,9 @@ How these were counted: the `Label` column of `dataset_file_directory.csv`. The 
 ## Download
 
 `prepare_source` downloads `ReCANVo.zip` from
-[Zenodo](https://zenodo.org/records/5786860) (md5-checked) and extracts the wav
-files and the label table. Measured on one run: about 9 minutes with 8 parallel
+[Zenodo](https://zenodo.org/records/5786860) (md5-checked) and keeps it as it
+is; `create_dataset` reads the wav files and the label table straight from the
+zip. Measured on one run: about 9 minutes with 8 parallel
 range requests (a single connection ran at about 145 KB/s);
 `create_dataset`, `remove_long_short` and `prepare_labels` together took about
 6 minutes, almost all of it ffmpeg.

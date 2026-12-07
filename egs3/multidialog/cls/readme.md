@@ -19,7 +19,7 @@ Face `IVLLab/MultiDialog`) holds one WAV file per utterance, 16 kHz mono.
 > cited as research results; cite the corpus documentation instead.
 
 Checked on 2026-10-28 against the Hugging Face dataset `IVLLab/MultiDialog` (`metadata.jsonl`
-and the 18 audio archives; the repository revision was not recorded). All counts cover every
+and the 19 audio archives; the repository revision was not recorded). All counts cover every
 sample in the release, before any filtering by this recipe.
 
 ### Access
@@ -128,17 +128,20 @@ in `dataset/config.yaml`), which leaves 187,852; the recipe's counts below are a
 
 Both are optional.
 
-- `MULTIDIALOG` - a directory holding `metadata.jsonl` and the audio, or where to download
-  them (default `download/` under the recipe)
+- `MULTIDIALOG` - a directory holding `metadata.jsonl` and the 19 `data/<split>/*.tar.gz`
+  archives (kept as downloaded, not extracted), or where to download them (default
+  `download/` under the recipe)
 - `MULTIDIALOG_OUTPUT` - where the converted audio and manifests are written (default `data/`)
 
 ## Download
 
-`prepare_source` downloads `metadata.jsonl` and the 18 `data/<split>/*.tar.gz` archives
-(about 33 GB in total, 31 GB measured on disk) of the Hugging Face dataset, which needs no
-sign-in, and extracts them to `audio/<split>/` (about 36 GB). Measured: the first 1.8 GB
-archive took about 1.5 minutes; `create_dataset` (converting 187,854 files with 16
-parallel ffmpeg jobs) took about 8 minutes and about 36 GB more disk; `remove_long_short` and
+`prepare_source` downloads `metadata.jsonl` and the 19 `data/<split>/*.tar.gz` archives
+(about 33 GB in total, 31 GB measured on disk) of the pinned revision of the Hugging Face
+dataset, which needs no sign-in, checks their sizes and keeps them as published;
+`create_dataset` reads the audio straight from the archives. Measured with an earlier
+version that extracted the archives (about 36 GB): the first 1.8 GB archive took about 1.5
+minutes to download; `create_dataset` (converting 187,854 files with 16 parallel ffmpeg
+jobs) took about 8 minutes and about 36 GB more disk; `remove_long_short` and
 `prepare_labels` ran together with the stages around them; `collect_stats` took about 5
 minutes.
 

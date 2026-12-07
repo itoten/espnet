@@ -1,16 +1,39 @@
 builder:
   # Source layout ---------------------------------------------------------
   # `$MULTIDIALOG` holds `metadata.jsonl` and `data/<split>/*.tar.gz` of the
-  # Hugging Face dataset; the archives are extracted to `audio/<split>/`.
+  # Hugging Face dataset, kept as published; `build()` reads the audio straight
+  # from the archives. Their members are named `<conversation>/<file>.wav`,
+  # relative to the split, as `audpath` in the metadata (`<split>/...`).
   source_env_var: MULTIDIALOG
   dataset_path: download
   metadata_file: metadata.jsonl
-  archive_dir: data
-  audio_dir: audio
 
   # Download --------------------------------------------------------------
-  # Hugging Face dataset `IVLLab/MultiDialog` (no sign-in needed).
+  # Hugging Face dataset `IVLLab/MultiDialog` (no sign-in needed), pinned to
+  # one revision. Each file's size (bytes) is checked.
   hf_repo: IVLLab/MultiDialog
+  hf_revision: 49a79605cf7f07c94f5d6f12ebddfed0be5e7986
+  metadata_size: 83042114
+  archives:
+    data/test_freq/test_freq_chunks_0000.tar.gz: 1825122123
+    data/test_rare/test_rare_chunks_0000.tar.gz: 1468689271
+    data/train/train_chunks_0000.tar.gz: 1895265575
+    data/train/train_chunks_0001.tar.gz: 1883118444
+    data/train/train_chunks_0002.tar.gz: 1908169544
+    data/train/train_chunks_0003.tar.gz: 1866806858
+    data/train/train_chunks_0004.tar.gz: 1914687263
+    data/train/train_chunks_0005.tar.gz: 1889736782
+    data/train/train_chunks_0006.tar.gz: 1854343387
+    data/train/train_chunks_0007.tar.gz: 1879781337
+    data/train/train_chunks_0008.tar.gz: 1842091351
+    data/train/train_chunks_0009.tar.gz: 1854530823
+    data/train/train_chunks_0010.tar.gz: 1902365540
+    data/train/train_chunks_0011.tar.gz: 1874881717
+    data/train/train_chunks_0012.tar.gz: 1860686218
+    data/train/train_chunks_0013.tar.gz: 1836364333
+    data/train/train_chunks_0014.tar.gz: 4818661
+    data/valid_freq/valid_freq_chunks_0000.tar.gz: 1442356427
+    data/valid_rare/valid_rare_chunks_0000.tar.gz: 1701708996
   # `metadata.jsonl` has 187,854 rows; fewer extracted files than this is an
   # interrupted download.
   expected_rows: 187854

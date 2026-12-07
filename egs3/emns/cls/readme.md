@@ -7,8 +7,10 @@ FC head) on emns alone, and scores it on emns's own test split (8 classes:
 [EMNS](https://www.openslr.org/136/) is a single-speaker narrative-storytelling
 corpus published as 48 kHz WebM; `create_dataset` transcodes it to 16 kHz mono
 WAV with ffmpeg. The label comes from the pipe-separated `metadata.csv`.
-`EMNS` points at an existing corpus tree (`cleaned_webm/` and `metadata.csv`),
-or where to download it to.
+The recordings are read straight from the published archive
+(`cleaned_webm.tar.xz`, kept as downloaded and not extracted). `EMNS` points at
+the directory holding that archive and `metadata.csv`, or where to download
+them to.
 
 The corpus has one speaker, so no split can hold speakers out; the partition
 is stratified by emotion instead (20% valid, 20% test), which

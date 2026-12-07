@@ -8,13 +8,13 @@ import os
 import re
 import shutil
 import subprocess
-import zipfile
 from importlib import resources
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from random import Random
 from typing import Iterator
 
 from espnet3.components.data.dataset_builder import DatasetBuilder
+from espnet3.utils.archive_utils import iter_archive_members, list_archive_members
 from espnet3.utils.config_utils import load_config_with_defaults
 from espnet3.utils.download_utils import download_url
 
@@ -54,43 +54,32 @@ def iter_source_candidates(
     yield recipe_root / _CFG["dataset_path"]
 
 
-def resolve_source_root(
+def resolve_source_archives(
     recipe_root: Path, source_dir: str | Path | None = None
-) -> Path:
-    """Return the first candidate holding at least one MCAE-SPPS recording.
-
-    Only files directly inside one folder per emotion are counted.
+) -> list[Path]:
+    """Return the first candidate directory's copies of the per-emotion zips.
 
     Args:
         recipe_root: Resolved recipe directory.
         source_dir: Explicit location, tried first when given.
 
     Returns:
-        Path: Corpus root holding the ``<speaker><emotion><sentence>.wav``
-        files under one folder per emotion.
+        list[Path]: The archives as published, in the order of ``archives``.
 
     Raises:
-        FileNotFoundError: If no candidate holds ``expected_files`` recordings.
+        FileNotFoundError: If no candidate holds every archive.
     """
     checked = []
     for candidate in iter_source_candidates(recipe_root, source_dir):
-        if (
-            candidate.is_dir()
-            and sum(
-                1
-                for archive in _CFG["archives"]
-                for wav in (candidate / str(archive["folder"])).glob("*.wav")
-                if FILENAME_RE.match(wav.name)
-            )
-            >= _CFG["expected_files"]
-        ):
-            return candidate
+        paths = [candidate / str(archive["name"]) for archive in _CFG["archives"]]
+        if all(path.is_file() for path in paths):
+            return paths
         checked.append(str(candidate))
     raise FileNotFoundError(
-        "Complete MCAE-SPPS audio not found. Checked:\n  "
+        "MCAE-SPPS archives not found. Checked:\n  "
         + "\n  ".join(checked)
-        + f"\nSet ${_CFG['source_env_var']} to a directory holding the "
-        "extracted MCAE-SPPS archives, or let `prepare_source` download them "
+        + f"\nSet ${_CFG['source_env_var']} to the directory holding the "
+        "seven per-emotion zip files, or let `prepare_source` download them "
         "from OSF."
     )
 
@@ -110,39 +99,6 @@ def resolve_data_root(recipe_root: Path) -> Path:
     return recipe_root / _CFG["data_path"]
 
 
-def _extract_zip(archive: Path, destination: Path) -> None:
-    """Extract the WAV files of one zip archive into ``destination``.
-
-    The archives were made on macOS, so they also hold ``__MACOSX/`` and
-    ``._*`` metadata entries; those are skipped. Members are checked against
-    the destination first: ``ZipFile.extract`` does not reject absolute paths
-    or ``..`` components on its own.
-
-    Args:
-        archive: Archive to read.
-        destination: Directory to extract into.
-
-    Raises:
-        ValueError: If a member would be written outside ``destination``.
-        zipfile.BadZipFile: If the archive is invalid.
-    """
-    logger.info("Extracting %s", archive.name)
-    destination = destination.resolve()
-    with zipfile.ZipFile(archive) as zf:
-        members = [
-            info
-            for info in zf.infolist()
-            if info.filename.endswith(".wav")
-            and "__MACOSX" not in info.filename.split("/")
-            and not Path(info.filename).name.startswith("._")
-        ]
-        for info in members:
-            if not (destination / info.filename).resolve().is_relative_to(destination):
-                raise ValueError(f"{archive.name} escapes its destination: {info}")
-        for info in members:
-            zf.extract(info, path=destination)
-
-
 def _md5sum(path: Path) -> str:
     digest = hashlib.md5()
     with path.open("rb") as fh:
@@ -151,75 +107,100 @@ def _md5sum(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _verify_md5(archive: Path, expected: str) -> None:
+    """Check an archive against the checksum OSF lists for it.
+
+    Raises:
+        ValueError: If the digest does not match.
+    """
+    digest = _md5sum(archive)
+    if digest != expected:
+        raise ValueError(
+            f"{archive.name}: md5 {digest} does not match {expected}. Delete it "
+            "and let `prepare_source` fetch it again."
+        )
+
+
 def _download_source(destination: Path) -> None:
-    """Fetch and unpack the per-emotion archives.
+    """Fetch and verify the missing per-emotion archives, keeping them as published.
 
     Args:
-        destination: Directory to unpack into.
+        destination: Directory to store the archives in.
 
     Raises:
         urllib.error.URLError: If a download fails.
         ValueError: If a download does not match its published checksum.
-        zipfile.BadZipFile: If an archive cannot be extracted.
     """
     destination.mkdir(parents=True, exist_ok=True)
     for archive in _CFG["archives"]:
         archive_path = destination / str(archive["name"])
+        if archive_path.is_file():
+            continue
         part = archive_path.with_suffix(archive_path.suffix + ".part")
         url = str(_CFG["base_url"]).rstrip("/") + "/" + str(archive["osf_id"]) + "/"
         download_url(url, part, logger=logger)
-        digest = _md5sum(part)
-        if digest != str(archive["md5"]):
-            raise ValueError(
-                f"{archive['name']}: md5 {digest} does not match {archive['md5']}"
-            )
+        _verify_md5(part, str(archive["md5"]))
         part.rename(archive_path)
-        _extract_zip(archive_path, destination)
-        if _CFG.get("remove_archive", False):
-            archive_path.unlink(missing_ok=True)
 
 
-def read_entries(source_root: Path) -> list[dict[str, str]]:
-    """Collect the recordings, taking the label from the file name.
+def read_entries(archives: list[Path]) -> list[dict[str, str]]:
+    """Collect the recordings of the archives, taking the label from the name.
 
     Each file also sits in a folder named after its emotion; the two must
-    agree.
+    agree. The macOS ``__MACOSX/`` and ``._*`` entries are skipped. A member
+    found in several archives is read from the last one, as extracting them in
+    turn would have kept.
 
     Args:
-        source_root: Corpus root with one folder per emotion.
+        archives: The per-emotion zips, in the order of ``archives``.
 
     Returns:
-        list[dict[str, str]]: Keys ``utt_id``, ``source``, ``speaker`` and
-        ``label``.
+        list[dict[str, str]]: Keys ``utt_id``, ``archive``, ``source`` (member
+        name), ``speaker`` and ``label``.
 
     Raises:
         ValueError: If a file's emotion code is unknown or disagrees with its
             folder, or a file name is unexpected.
-        FileNotFoundError: If no recording is found.
+        FileNotFoundError: If fewer than ``expected_files`` recordings are found.
     """
+    owner: dict[str, Path] = {}
+    for archive in archives:
+        for name in list_archive_members(archive):
+            parts = name.split("/")
+            if (
+                len(parts) == 2
+                and parts[1].endswith(".wav")
+                and not parts[1].startswith("._")
+            ):
+                owner[name] = archive
     entries = []
     for archive in _CFG["archives"]:
         folder = str(archive["folder"])
         code = str(archive["code"])
-        for wav in sorted((source_root / folder).glob("*.wav")):
+        for name in sorted(n for n in owner if n.split("/")[0] == folder):
+            wav = PurePosixPath(name)
             fields = FILENAME_RE.match(wav.name)
             if fields is None:
-                raise ValueError(f"Unexpected file name: {wav}")
+                raise ValueError(f"Unexpected file name: {name}")
             if fields["emotion"] != code:
                 raise ValueError(
-                    f"{wav} has emotion code {fields['emotion']} but sits in "
+                    f"{name} has emotion code {fields['emotion']} but sits in "
                     f"the {folder!r} folder (code {code})"
                 )
             entries.append(
                 {
                     "utt_id": f"mcaespps-{wav.stem}",
-                    "source": str(wav),
+                    "archive": str(owner[name]),
+                    "source": name,
                     "speaker": fields["speaker"],
                     "label": _EMOTION_MAP[fields["emotion"]],
                 }
             )
-    if not entries:
-        raise FileNotFoundError(f"No MCAE-SPPS audio under {source_root}")
+    if len(entries) < int(_CFG["expected_files"]):
+        raise FileNotFoundError(
+            f"The archives hold {len(entries)} recording(s); expected "
+            f"{_CFG['expected_files']}. Download them again."
+        )
     logger.info(
         "Read %d utterance(s) from %d speaker(s)",
         len(entries),
@@ -287,9 +268,9 @@ class MCAESPPSBuilder(DatasetBuilder):
         source_dir: str | Path | None = None,
         **_kwargs,
     ) -> bool:
-        """Check whether a MCAE-SPPS source tree is reachable."""
+        """Check whether the MCAE-SPPS archives are reachable."""
         try:
-            resolve_source_root(Path(recipe_dir).resolve(), source_dir)
+            resolve_source_archives(Path(recipe_dir).resolve(), source_dir)
         except FileNotFoundError:
             return False
         return True
@@ -300,7 +281,10 @@ class MCAESPPSBuilder(DatasetBuilder):
         source_dir: str | Path | None = None,
         **_kwargs,
     ) -> None:
-        """Download and unpack the corpus unless it is already available.
+        """Download the corpus archives unless they are already available.
+
+        The archives are kept as published; `build()` reads the recordings from
+        them without extracting them.
 
         Args:
             recipe_dir: Recipe directory, used to resolve relative locations.
@@ -308,7 +292,8 @@ class MCAESPPSBuilder(DatasetBuilder):
                 variable and the recipe-local download directory.
 
         Raises:
-            FileNotFoundError: If the tree is still incomplete afterwards.
+            FileNotFoundError: If an archive is still missing afterwards.
+            ValueError: If an archive fails its checksum.
         """
         recipe_root = Path(recipe_dir).resolve()
         if self.is_source_prepared(recipe_dir, source_dir):
@@ -317,7 +302,7 @@ class MCAESPPSBuilder(DatasetBuilder):
 
         destination = next(iter_source_candidates(recipe_root, source_dir))
         _download_source(destination)
-        resolve_source_root(recipe_root, source_dir)
+        resolve_source_archives(recipe_root, source_dir)
 
     def is_built(self, recipe_dir: str | Path, **_kwargs) -> bool:
         """Check whether every split manifest already exists."""
@@ -344,7 +329,7 @@ class MCAESPPSBuilder(DatasetBuilder):
             subprocess.CalledProcessError: If a resample fails.
         """
         recipe_root = Path(recipe_dir).resolve()
-        source_root = resolve_source_root(recipe_root, source_dir)
+        archives = resolve_source_archives(recipe_root, source_dir)
         data_root = resolve_data_root(recipe_root)
 
         ffmpeg = shutil.which("ffmpeg")
@@ -357,21 +342,33 @@ class MCAESPPSBuilder(DatasetBuilder):
         wav_dir.mkdir(parents=True, exist_ok=True)
         sampling_rate = str(_CFG["sampling_rate"])
 
-        entries = read_entries(source_root)
+        for archive, spec in zip(archives, _CFG["archives"]):
+            _verify_md5(archive, str(spec["md5"]))
+        entries = read_entries(archives)
         assignment = assign_splits(entries)
 
-        rows: dict[str, list[tuple[str, str, str]]] = {
-            split: [] for split in _CFG["manifest_paths"]
-        }
-        for entry in entries:
-            wav = wav_dir / f"{entry['utt_id']}.wav"
-            if not wav.is_file():
+        for archive in archives:
+            by_member = {
+                entry["source"]: entry
+                for entry in entries
+                if entry["archive"] == str(archive)
+            }
+            pending = [
+                name
+                for name, entry in by_member.items()
+                if not (wav_dir / f"{entry['utt_id']}.wav").is_file()
+            ]
+            logger.info(
+                "Converting %d recording(s) from %s", len(pending), archive.name
+            )
+            for name, data in iter_archive_members(archive, pending):
+                wav = wav_dir / f"{by_member[name]['utt_id']}.wav"
                 part = wav.with_suffix(wav.suffix + ".part")
                 subprocess.run(
                     [
                         ffmpeg,
                         "-i",
-                        entry["source"],
+                        "pipe:0",
                         "-ac",
                         "1",
                         "-ar",
@@ -384,9 +381,16 @@ class MCAESPPSBuilder(DatasetBuilder):
                         "error",
                         str(part),
                     ],
+                    input=data,
                     check=True,
                 )
                 part.replace(wav)
+
+        rows: dict[str, list[tuple[str, str, str]]] = {
+            split: [] for split in _CFG["manifest_paths"]
+        }
+        for entry in entries:
+            wav = wav_dir / f"{entry['utt_id']}.wav"
             rows[assignment[entry["utt_id"]]].append(
                 (entry["utt_id"], str(wav.resolve()), entry["label"])
             )

@@ -34,7 +34,7 @@ _CFG = _load_builder_config()
 def iter_source_candidates(
     recipe_root: Path, source_dir: str | Path | None = None
 ) -> Iterator[Path]:
-    """Yield the directories that may hold the downloaded parquet files.
+    """Yield the directories that may hold the parquet files, in order.
 
     Args:
         recipe_root: Resolved recipe directory.
@@ -49,6 +49,49 @@ def iter_source_candidates(
     if env_value:
         yield Path(env_value).expanduser()
     yield recipe_root / _CFG["dataset_path"]
+
+
+def _parquet_paths() -> list[str]:
+    """Return the repository paths of every parquet file of the pinned revision."""
+    paths = []
+    for language, counts in _CFG["parquet_files"].items():
+        for split, total in counts.items():
+            paths.extend(
+                f"{language}/{split}-{i:05d}-of-{int(total):05d}.parquet"
+                for i in range(int(total))
+            )
+    return paths
+
+
+def resolve_source_root(
+    recipe_root: Path, source_dir: str | Path | None = None
+) -> Path:
+    """Return the first candidate holding every parquet file.
+
+    Args:
+        recipe_root: Resolved recipe directory.
+        source_dir: Explicit location, tried first when given.
+
+    Returns:
+        Path: Directory holding the files under their repository paths
+        (``<Language>/<split>-NNNNN-of-NNNNN.parquet``).
+
+    Raises:
+        FileNotFoundError: If no candidate holds every file.
+    """
+    checked = []
+    for candidate in iter_source_candidates(recipe_root, source_dir):
+        missing = [p for p in _parquet_paths() if not (candidate / p).is_file()]
+        if not missing:
+            return candidate
+        checked.append(f"{candidate} ({len(missing)} missing, e.g. {missing[0]})")
+    raise FileNotFoundError(
+        "Rasa parquet files not found. Checked:\n  "
+        + "\n  ".join(checked)
+        + f"\nSet ${_CFG['source_env_var']} to a directory holding "
+        "`<Language>/*.parquet` of the release, or let `prepare_source` download "
+        "them from Hugging Face."
+    )
 
 
 def resolve_data_root(recipe_root: Path) -> Path:
@@ -103,8 +146,8 @@ def _hf_request(url: str, headers: dict | None = None):
 def _list_parquet(language: str) -> list[tuple[str, int]]:
     """Return ``(path, size)`` of the parquet files of one language."""
     url = (
-        f"https://huggingface.co/api/datasets/{_CFG['hf_repo']}/tree/main/"
-        f"{language}?recursive=true"
+        f"https://huggingface.co/api/datasets/{_CFG['hf_repo']}/tree/"
+        f"{_CFG['hf_revision']}/{language}?recursive=true"
     )
     with _hf_request(url) as response:
         entries = json.load(response)
@@ -113,28 +156,37 @@ def _list_parquet(language: str) -> list[tuple[str, int]]:
     )
 
 
-def _fetch(path: str, size: int, target: Path, attempts: int = 5) -> None:
-    """Download one repository file, resuming a partial download."""
+def _fetch(job: tuple[str, int, str], attempts: int = 5) -> None:
+    """Download one repository file, resuming a partial ``.part`` download."""
+    path, size, download_root = job
+    target = Path(download_root) / path
+    if target.is_file():
+        return
     target.parent.mkdir(parents=True, exist_ok=True)
-    url = f"https://huggingface.co/datasets/{_CFG['hf_repo']}/resolve/main/{path}"
+    part = target.with_suffix(target.suffix + ".part")
+    url = (
+        f"https://huggingface.co/datasets/{_CFG['hf_repo']}/resolve/"
+        f"{_CFG['hf_revision']}/{path}"
+    )
     for _ in range(attempts):
-        have = target.stat().st_size if target.is_file() else 0
+        have = part.stat().st_size if part.is_file() else 0
         if have == size:
-            return
+            break
         try:
             with _hf_request(url, {"Range": f"bytes={have}-"} if have else {}) as r:
-                with target.open("ab" if have else "wb") as fh:
+                with part.open("ab" if have else "wb") as fh:
                     shutil.copyfileobj(r, fh, 1 << 20)
         except PermissionError:
             raise
         except OSError as err:
             logger.warning("Retrying %s: %s", path, err)
-    if target.stat().st_size != size:
+    if not part.is_file() or part.stat().st_size != size:
         raise ValueError(f"Incomplete download: {path}")
+    part.rename(target)
 
 
-def _convert_file(job: tuple[str, int, str, str]) -> int:
-    """Download one parquet file, write its utterances as 16 kHz wav, delete it.
+def _convert_file(job: tuple[str, str, str]) -> int:
+    """Write the utterances of one parquet file as 16 kHz wav.
 
     The rows are recorded in ``progress/<path>.tsv``, written last, so that a
     finished file is skipped on a re-run.
@@ -146,12 +198,11 @@ def _convert_file(job: tuple[str, int, str, str]) -> int:
     import soundfile as sf
     import soxr
 
-    path, size, download_root, data_root = job
+    path, source_root, data_root = job
     progress = Path(data_root) / _CFG["progress_subdir"] / (path + ".tsv")
     if progress.is_file():
         return sum(1 for _ in progress.open(encoding="utf-8"))
-    parquet = Path(download_root) / path
-    _fetch(path, size, parquet)
+    parquet = Path(source_root) / path
 
     language = path.split("/", 1)[0]
     split = Path(path).name.split("-", 1)[0]
@@ -188,7 +239,6 @@ def _convert_file(job: tuple[str, int, str, str]) -> int:
     part = progress.with_suffix(".tsv.part")
     part.write_text("\n".join(lines) + "\n", encoding="utf-8")
     part.replace(progress)
-    parquet.unlink()
     return len(lines)
 
 
@@ -250,10 +300,9 @@ def read_entries(data_root: Path) -> list[dict[str, str]]:
 class RasaBuilder(DatasetBuilder):
     """Prepare Rasa for the classification recipe.
 
-    `prepare_source` goes through the 22 languages one at a time: it downloads
-    each parquet file, converts its utterances to 16 kHz mono wav and deletes the
-    file, so that the 388 GB of the Hugging Face dataset is never on disk at
-    once. `build()` writes one manifest per split.
+    `prepare_source` downloads the parquet files of the 22 languages (388 GB)
+    and keeps them as published. `build()` reads the utterances straight from
+    them, writes them as 16 kHz mono wav and writes one manifest per split.
     """
 
     def is_source_prepared(
@@ -262,9 +311,12 @@ class RasaBuilder(DatasetBuilder):
         source_dir: str | Path | None = None,
         **_kwargs,
     ) -> bool:
-        """Check whether every parquet file has been converted."""
-        data_root = resolve_data_root(Path(recipe_dir).resolve())
-        return (data_root / _CFG["progress_subdir"] / ".complete").is_file()
+        """Check whether every parquet file is reachable."""
+        try:
+            resolve_source_root(Path(recipe_dir).resolve(), source_dir)
+        except FileNotFoundError:
+            return False
+        return True
 
     def prepare_source(
         self,
@@ -272,35 +324,32 @@ class RasaBuilder(DatasetBuilder):
         source_dir: str | Path | None = None,
         **_kwargs,
     ) -> None:
-        """Download and convert the files that are not converted yet.
+        """Download the parquet files that are not there yet.
 
         Args:
             recipe_dir: Recipe directory, used to resolve relative locations.
-            source_dir: Directory the parquet files are downloaded to
-                (temporarily).
+            source_dir: Explicit location of the parquet files, tried before
+                the environment variable and the recipe-local download
+                directory.
 
         Raises:
             PermissionError: If the account has not agreed to the dataset's terms.
+            FileNotFoundError: If a file is still missing afterwards.
         """
         recipe_root = Path(recipe_dir).resolve()
-        data_root = resolve_data_root(recipe_root)
-        download_root = next(iter_source_candidates(recipe_root, source_dir))
-        marker = data_root / _CFG["progress_subdir"] / ".complete"
-        if marker.is_file():
-            logger.info("Rasa already converted; skipping download")
+        if self.is_source_prepared(recipe_dir, source_dir):
+            logger.info("Rasa already present; skipping download")
             return
+        download_root = next(iter_source_candidates(recipe_root, source_dir))
         with ProcessPoolExecutor(int(_CFG["download_workers"])) as pool:
-            for language in _CFG["languages"]:
+            for language in _CFG["parquet_files"]:
                 jobs = [
-                    (path, size, str(download_root), str(data_root))
+                    (path, size, str(download_root))
                     for path, size in _list_parquet(language)
                 ]
-                count = sum(pool.map(_convert_file, jobs))
-                logger.info(
-                    "%s: %d utterance(s) in %d file(s)", language, count, len(jobs)
-                )
-        marker.parent.mkdir(parents=True, exist_ok=True)
-        marker.write_text("done\n")
+                list(pool.map(_fetch, jobs))
+                logger.info("%s: %d file(s)", language, len(jobs))
+        resolve_source_root(recipe_root, source_dir)
 
     def is_built(self, recipe_dir: str | Path, **_kwargs) -> bool:
         """Check whether every split manifest already exists."""
@@ -316,8 +365,26 @@ class RasaBuilder(DatasetBuilder):
         source_dir: str | Path | None = None,
         **_kwargs,
     ) -> None:
-        """Write one TSV manifest per split from the converted utterances."""
-        data_root = resolve_data_root(Path(recipe_dir).resolve())
+        """Convert the utterances and write one TSV manifest per split.
+
+        The parquet files are converted by ``num_workers`` processes; each
+        finished file is recorded in ``progress/<path>.tsv`` and skipped on a
+        re-run.
+
+        Args:
+            recipe_dir: Recipe directory, used to resolve relative locations.
+            source_dir: Explicit location of the parquet files.
+
+        Raises:
+            FileNotFoundError: If a parquet file cannot be found.
+        """
+        recipe_root = Path(recipe_dir).resolve()
+        source_root = resolve_source_root(recipe_root, source_dir)
+        data_root = resolve_data_root(recipe_root)
+        jobs = [(path, str(source_root), str(data_root)) for path in _parquet_paths()]
+        with ProcessPoolExecutor(int(_CFG["num_workers"])) as pool:
+            count = sum(pool.map(_convert_file, jobs))
+        logger.info("Converted %d utterance(s) in %d file(s)", count, len(jobs))
         rows: dict[str, list[tuple[str, str, str]]] = {
             split: [] for split in _CFG["manifest_paths"]
         }

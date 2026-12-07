@@ -8,9 +8,10 @@ classes: `angry`/`disgust`/`fear`/`happy`/`neutral`/`sad`/`surprise`).
 20 actors (10 male, 10 female) each performing ten sentences in seven
 emotions with five takes apiece. Every field comes from the file name
 (`F_01_OISHI_S_1_ANGRY_1.wav`). The audio is 44.1 kHz (4,555 files) or 48 kHz
-(2,445 files), so `create_dataset` resamples it to 16 kHz. `SUBESCO` points at an
-existing corpus tree, or where to download it to; the Zenodo archive is checked
-against its published MD5.
+(2,445 files), so `create_dataset` resamples it to 16 kHz, reading the recordings
+straight from the published archive (`SUBESCO.zip`, kept as downloaded and not
+extracted). `SUBESCO` points at the directory holding that archive, or where to
+download it to; the archive is checked against the MD5 that Zenodo publishes.
 
 724 of the files are stereo with an almost silent right channel (the median level is
 -13 dB on the left and -81 dB on the right), so only the left channel is kept; the

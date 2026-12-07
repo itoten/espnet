@@ -1,7 +1,10 @@
 builder:
   # Source layout ---------------------------------------------------------
-  # `<source>/<name>.wav` for every recording plus `<source>/dataset_file_directory.csv`
-  # (columns `Filename`, `Participant`, `Label`).
+  # The published zip is kept as it is and read without extracting it. It holds
+  # `<name>.wav` for every recording plus `dataset_file_directory.csv` (columns
+  # `Filename`, `Participant`, `Label`); members are matched by base name.
+  # Point `RECANVO` at the directory holding `archive_name`, or let the recipe
+  # download it into `<recipe_dir>/download`.
   source_env_var: RECANVO
   dataset_path: download
   labels_csv: dataset_file_directory.csv
@@ -9,13 +12,12 @@ builder:
   # Download --------------------------------------------------------------
   # Zenodo record 5786860, CC BY 3.0 US (1.06 GB zip holding the wav files,
   # the label table, a spreadsheet of participant profiles and the authors'
-  # preprocessing scripts). Only the wav files and the label table are kept.
+  # preprocessing scripts). Only the wav files and the label table are read.
   base_url: https://zenodo.org/api/records/5786860/files
   archive_name: ReCANVo.zip
   archive_md5: 228c89ee9e70b3d45cde9eb6467283b3
-  # Fewer files means an interrupted extraction.
+  # Fewer wav files means a damaged download.
   expected_files: 7077
-  remove_archive: true
 
   # Labels ----------------------------------------------------------------
   # The 21 classes. `dataset_file_directory.csv` has 22 label strings; `laugh`

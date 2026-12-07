@@ -21,7 +21,7 @@ ffmpeg.
 Two environment variables control where the data lives. Both are optional and
 default to `download/` and `data/` under the recipe.
 
-- `ALBEMO` — the extracted `albemo-v1.0.zip`, or where to download it to
+- `ALBEMO` — the directory holding `albemo-v1.0.zip` (kept as downloaded, not extracted), or where to download it to
 - `ALBEMO_OUTPUT` — where the resampled audio and manifests are written
 
 ## The data
@@ -71,8 +71,10 @@ How these were counted: the emotion folder of each recording (six sentences, rea
 
 ## Download
 
-`prepare_source` downloads `albemo-v1.0.zip` (92 MB) from
-[Zenodo](https://zenodo.org/records/21638085). The corpus is CC BY 4.0.
+`prepare_source` downloads `albemo-v1.0.zip` (92 MB, md5 checked) from
+[Zenodo](https://zenodo.org/records/21638085) and keeps it as it is;
+`create_dataset` reads the recordings straight from the zip. The corpus is
+CC BY 4.0.
 
 ## Listening test
 

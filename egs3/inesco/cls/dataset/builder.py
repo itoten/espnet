@@ -12,13 +12,13 @@ import struct
 import subprocess
 import time
 import urllib.request
-import zipfile
 from importlib import resources
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from random import Random
 from typing import Any, Iterator
 
 from espnet3.components.data.dataset_builder import DatasetBuilder
+from espnet3.utils.archive_utils import iter_archive_members, list_archive_members
 from espnet3.utils.config_utils import load_config_with_defaults
 
 logger = logging.getLogger(__name__)
@@ -32,7 +32,6 @@ def _load_builder_config() -> dict:
 
 _CFG = _load_builder_config()
 _EMOTION_MAP = {str(k): str(v) for k, v in _CFG["emotion_map"].items()}
-_RECORDINGS_DIR = Path(str(_CFG["recordings_dir"]))
 _ATTEMPTS = 4
 _NAME_PATTERN = re.compile(r"(fcim|fyat|mbaz|mdpa)_([ahs])(\d{3})\.wav")
 
@@ -40,14 +39,14 @@ _NAME_PATTERN = re.compile(r"(fcim|fyat|mbaz|mdpa)_([ahs])(\d{3})\.wav")
 def iter_source_candidates(
     recipe_root: Path, source_dir: str | Path | None = None
 ) -> Iterator[Path]:
-    """Yield the directories that may hold the INESCO source tree, in order.
+    """Yield the directories that may hold the INESCO zip, in order.
 
     Args:
         recipe_root: Resolved recipe directory.
         source_dir: Explicit location, tried first when given.
 
     Yields:
-        Path: Candidate corpus roots, most specific first.
+        Path: Candidate directories for ``archive_name``.
     """
     if source_dir:
         yield Path(source_dir).expanduser()
@@ -57,35 +56,33 @@ def iter_source_candidates(
     yield recipe_root / _CFG["dataset_path"]
 
 
-def resolve_source_root(
+def resolve_source_archive(
     recipe_root: Path, source_dir: str | Path | None = None
 ) -> Path:
-    """Return the first candidate holding all INESCO recordings.
-
-    Recordings are looked up in ``recordings_dir`` below each candidate.
+    """Return the first candidate directory's copy of the dataset's zip.
 
     Args:
         recipe_root: Resolved recipe directory.
         source_dir: Explicit location, tried first when given.
 
     Returns:
-        Path: Corpus root with at least ``expected_files`` recordings in
-        ``recordings_dir``.
+        Path: The zip as published (``archive_name``).
 
     Raises:
-        FileNotFoundError: If no candidate holds ``expected_files`` recordings.
+        FileNotFoundError: If no candidate holds the zip.
     """
+    archive_name = str(_CFG["archive_name"])
     checked = []
     for candidate in iter_source_candidates(recipe_root, source_dir):
-        if candidate.is_dir() and len(_list_wavs(candidate)) >= _CFG["expected_files"]:
-            return candidate
-        checked.append(str(candidate))
+        archive = candidate / archive_name
+        if archive.is_file():
+            return archive
+        checked.append(str(archive))
     raise FileNotFoundError(
-        "Complete INESCO audio not found. Checked:\n  "
+        "INESCO zip not found. Checked:\n  "
         + "\n  ".join(checked)
-        + f"\nSet ${_CFG['source_env_var']} to a directory holding the "
-        "INESCO recordings (`audio/*.wav`), or let `prepare_source` download "
-        "them from Mendeley Data."
+        + f"\nSet ${_CFG['source_env_var']} to the directory holding "
+        f"{archive_name}, or let `prepare_source` download it from Mendeley Data."
     )
 
 
@@ -146,16 +143,14 @@ def _list_files() -> list[dict]:
 
 
 def _download_source(destination: Path) -> None:
-    """Download the dataset's zip, check each recording, and unpack them.
+    """Download the dataset's zip and check each recording, keeping it as published.
 
-    Each recording is checked against the size and SHA-256 in the Mendeley Data
-    listing. Only members named like
-    ``<Emotion>/<speaker>_<emotion><sentence>.wav`` are written, to paths
-    built here, so the names inside the zip are not trusted. The zip is deleted
-    afterwards.
+    Each recording in the zip is checked against the size and SHA-256 in the
+    Mendeley Data listing, and the zip must hold every listed recording exactly
+    once. It is downloaded to a ``.part`` file and renamed once it passes.
 
     Args:
-        destination: Directory that will hold ``recordings_dir``.
+        destination: Directory to store the zip in.
 
     Raises:
         OSError: If the download fails on every attempt.
@@ -164,7 +159,7 @@ def _download_source(destination: Path) -> None:
     """
     destination.mkdir(parents=True, exist_ok=True)
     listed = {entry["filename"]: entry for entry in _list_files()}
-    archive = destination / "download.zip"
+    archive = destination / str(_CFG["archive_name"])
     part = archive.with_name(archive.name + ".part")
     logger.info("Downloading %s to %s", _CFG["archive_url"], destination)
     for attempt in range(_ATTEMPTS):
@@ -180,75 +175,82 @@ def _download_source(destination: Path) -> None:
                 raise
             logger.warning("Download failed (attempt %d); retrying", attempt + 1)
             time.sleep(5 * (attempt + 1))
+
+    members = _list_recordings(part)
+    if set(members) != set(listed):
+        raise ValueError(
+            f"The zip holds {len(members)} recordings, the listing {len(listed)}"
+        )
+    for member, data in iter_archive_members(part, members.values()):
+        entry = listed[PurePosixPath(member).name]
+        if len(data) != entry["size"] or (
+            hashlib.sha256(data).hexdigest() != entry["sha256"]
+        ):
+            raise ValueError(f"{member}: size or SHA-256 does not match")
     part.replace(archive)
 
-    target_dir = destination / _RECORDINGS_DIR
-    target_dir.mkdir(parents=True, exist_ok=True)
-    written = set()
-    with zipfile.ZipFile(archive) as zf:
-        for member in zf.namelist():
-            name = member.rsplit("/", 1)[-1]
-            if not member.endswith(".wav") or name not in listed:
-                continue
-            entry = listed[name]
-            data = zf.read(member)
-            if len(data) != entry["size"] or (
-                hashlib.sha256(data).hexdigest() != entry["sha256"]
-            ):
-                raise ValueError(f"{name}: size or SHA-256 does not match")
-            if name in written:
-                raise ValueError(f"{name}: appears twice in the zip")
-            (target_dir / name).write_bytes(data)
-            written.add(name)
-    if len(written) != len(listed):
-        raise ValueError(f"Extracted {len(written)} recordings, expected {len(listed)}")
-    archive.unlink()
 
+def _list_recordings(archive: Path) -> dict[str, str]:
+    """Map each recording's file name to its member name in the zip.
 
-def _list_wavs(source_root: Path) -> list[Path]:
-    """List the recordings in ``recordings_dir``."""
-    return sorted((source_root / _RECORDINGS_DIR).glob("*.wav"))
-
-
-def read_entries(source_root: Path) -> list[dict[str, Any]]:
-    """Collect the recordings, taking the label from the emotion letter in the name.
-
-    A file that starts with ``WAVE`` instead of ``RIFF`` (``mbaz_h138.wav`` in the
-    release has lost its first 8 bytes, ``RIFF`` and the size) is marked
-    ``repair``; ``build()`` puts the 8 bytes back before converting it.
+    Only members named like ``<speaker>_<emotion><sentence>.wav`` are taken,
+    wherever they sit in the zip; macOS metadata (``__MACOSX/``) is left out.
 
     Args:
-        source_root: Corpus root holding ``recordings_dir``.
+        archive: The dataset's zip.
 
     Returns:
-        list[dict[str, Any]]: Keys ``utt_id``, ``source``, ``label``,
-        ``sentence`` and ``repair``.
+        dict[str, str]: File name to member name, sorted by file name.
 
     Raises:
-        ValueError: If a name is not ``<speaker>_<emotion><sentence>.wav`` or a
-            file is neither a RIFF nor a header-less WAVE file.
-        FileNotFoundError: If no recording is found.
+        ValueError: If a file name appears twice in the zip.
     """
+    found: dict[str, str] = {}
+    for member in list_archive_members(archive):
+        name = PurePosixPath(member).name
+        if (
+            "__MACOSX" in member.split("/")
+            or not member.endswith(".wav")
+            or _NAME_PATTERN.fullmatch(name) is None
+        ):
+            continue
+        if name in found:
+            raise ValueError(f"{name}: appears twice in {archive.name}")
+        found[name] = member
+    return dict(sorted(found.items()))
+
+
+def read_entries(archive: Path) -> list[dict[str, Any]]:
+    """Collect the recordings, taking the label from the emotion letter in the name.
+
+    Args:
+        archive: The dataset's zip.
+
+    Returns:
+        list[dict[str, Any]]: Keys ``utt_id``, ``source`` (member name),
+        ``label`` and ``sentence``.
+
+    Raises:
+        FileNotFoundError: If the zip holds fewer than ``expected_files``
+            recordings.
+    """
+    recordings = _list_recordings(archive)
+    if len(recordings) < int(_CFG["expected_files"]):
+        raise FileNotFoundError(
+            f"{archive} holds {len(recordings)} recording(s); expected "
+            f"{_CFG['expected_files']}. Download it again."
+        )
     entries = []
-    for wav in _list_wavs(source_root):
-        match = _NAME_PATTERN.fullmatch(wav.name)
-        if match is None:
-            raise ValueError(f"Unexpected file name: {wav}")
-        with wav.open("rb") as fh:
-            magic = fh.read(4)
-        if magic not in (b"RIFF", b"WAVE"):
-            raise ValueError(f"{wav} is not a WAV file")
+    for name, member in recordings.items():
+        match = _NAME_PATTERN.fullmatch(name)
         entries.append(
             {
-                "utt_id": f"inesco-{wav.stem}",
-                "source": str(wav),
+                "utt_id": f"inesco-{PurePosixPath(name).stem}",
+                "source": member,
                 "label": _EMOTION_MAP[match.group(2)],
                 "sentence": match.group(3),
-                "repair": magic == b"WAVE",
             }
         )
-    if not entries:
-        raise FileNotFoundError(f"No INESCO audio under {source_root}")
     logger.info("Read %d utterance(s)", len(entries))
     return entries
 
@@ -313,9 +315,9 @@ class InescoBuilder(DatasetBuilder):
         source_dir: str | Path | None = None,
         **_kwargs,
     ) -> bool:
-        """Check whether a INESCO source tree is reachable."""
+        """Check whether the INESCO zip is reachable."""
         try:
-            resolve_source_root(Path(recipe_dir).resolve(), source_dir)
+            resolve_source_archive(Path(recipe_dir).resolve(), source_dir)
         except FileNotFoundError:
             return False
         return True
@@ -326,7 +328,10 @@ class InescoBuilder(DatasetBuilder):
         source_dir: str | Path | None = None,
         **_kwargs,
     ) -> None:
-        """Download and unpack the corpus unless it is already available.
+        """Download the dataset's zip unless it is already available.
+
+        The zip is kept as published; `build()` reads the recordings from it
+        without extracting them.
 
         Args:
             recipe_dir: Recipe directory, used to resolve relative locations.
@@ -334,7 +339,7 @@ class InescoBuilder(DatasetBuilder):
                 variable and the recipe-local download directory.
 
         Raises:
-            FileNotFoundError: If the tree is still incomplete afterwards.
+            FileNotFoundError: If the zip is still missing afterwards.
         """
         recipe_root = Path(recipe_dir).resolve()
         if self.is_source_prepared(recipe_dir, source_dir):
@@ -343,7 +348,7 @@ class InescoBuilder(DatasetBuilder):
 
         destination = next(iter_source_candidates(recipe_root, source_dir))
         _download_source(destination)
-        resolve_source_root(recipe_root, source_dir)
+        resolve_source_archive(recipe_root, source_dir)
 
     def is_built(self, recipe_dir: str | Path, **_kwargs) -> bool:
         """Check whether every split manifest already exists."""
@@ -367,10 +372,12 @@ class InescoBuilder(DatasetBuilder):
 
         Raises:
             FileNotFoundError: If the corpus or ``ffmpeg`` cannot be found.
+            ValueError: If a recording is neither a RIFF nor a header-less
+                WAVE file.
             subprocess.CalledProcessError: If a resample fails.
         """
         recipe_root = Path(recipe_dir).resolve()
-        source_root = resolve_source_root(recipe_root, source_dir)
+        archive = resolve_source_archive(recipe_root, source_dir)
         data_root = resolve_data_root(recipe_root)
 
         ffmpeg = shutil.which("ffmpeg")
@@ -383,41 +390,53 @@ class InescoBuilder(DatasetBuilder):
         wav_dir.mkdir(parents=True, exist_ok=True)
         sampling_rate = str(_CFG["sampling_rate"])
 
-        entries = read_entries(source_root)
+        entries = read_entries(archive)
         assignment = assign_splits(entries)
+
+        # A file that starts with ``WAVE`` instead of ``RIFF`` (``mbaz_h138.wav``
+        # in the release has lost its first 8 bytes, ``RIFF`` and the size) gets
+        # the 8 bytes put back in memory before it is converted.
+        by_member = {entry["source"]: entry for entry in entries}
+        pending = [
+            name
+            for name, entry in by_member.items()
+            if not (wav_dir / f"{entry['utt_id']}.wav").is_file()
+        ]
+        logger.info("Converting %d recording(s) from %s", len(pending), archive.name)
+        for name, data in iter_archive_members(archive, pending):
+            if data[:4] not in (b"RIFF", b"WAVE"):
+                raise ValueError(f"{name} is not a WAV file")
+            if data[:4] == b"WAVE":
+                data = b"RIFF" + struct.pack("<I", len(data)) + data
+            wav = wav_dir / f"{by_member[name]['utt_id']}.wav"
+            part = wav.with_suffix(wav.suffix + ".part")
+            subprocess.run(
+                [
+                    ffmpeg,
+                    "-i",
+                    "pipe:0",
+                    "-ac",
+                    "1",
+                    "-ar",
+                    sampling_rate,
+                    "-f",
+                    "wav",
+                    "-y",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    str(part),
+                ],
+                input=data,
+                check=True,
+            )
+            part.replace(wav)
 
         rows: dict[str, list[tuple[str, str, str]]] = {
             split: [] for split in _CFG["manifest_paths"]
         }
         for entry in entries:
             wav = wav_dir / f"{entry['utt_id']}.wav"
-            if not wav.is_file():
-                part = wav.with_suffix(wav.suffix + ".part")
-                header = None
-                if entry["repair"]:
-                    raw = Path(entry["source"]).read_bytes()
-                    header = b"RIFF" + struct.pack("<I", len(raw)) + raw
-                subprocess.run(
-                    [
-                        ffmpeg,
-                        "-i",
-                        "pipe:0" if header else entry["source"],
-                        "-ac",
-                        "1",
-                        "-ar",
-                        sampling_rate,
-                        "-f",
-                        "wav",
-                        "-y",
-                        "-hide_banner",
-                        "-loglevel",
-                        "error",
-                        str(part),
-                    ],
-                    input=header,
-                    check=True,
-                )
-                part.replace(wav)
             rows[assignment[entry["utt_id"]]].append(
                 (entry["utt_id"], str(wav.resolve()), entry["label"])
             )

@@ -29,7 +29,7 @@ kept; the 21 others are listed in `exclude_files` in `dataset/config.yaml`. The
 Two environment variables control where the data lives. Both are optional and
 default to `download/` and `data/` under the recipe.
 
-- `UTEMO` — the directory holding the extracted `Utemo/` videos, or where to download them to
+- `UTEMO` — the directory holding `Utemo.zip` (kept as downloaded, not extracted), or where to download it to
 - `UTEMO_OUTPUT` — where the converted audio and manifests are written
 
 ## The data
@@ -77,11 +77,12 @@ How these were counted: the emotion word at the start of each file name. The des
 
 `prepare_source` downloads `Utemo.zip` (2.5 GB, SHA-256 checked) from
 [Mendeley Data](https://data.mendeley.com/datasets/x5rmd28h73/2) (version 2) through its public
-file link, with no login, extracts the AVI files and deletes the archive. Mendeley
+file link, with no login, and keeps it as it is; `create_dataset` reads the AVI
+files straight from the zip. Mendeley
 answers 403 Forbidden to urllib's default user agent (seen on 2026-11-09), so the
 request sends `User-Agent: Mozilla/5.0`, as `egs3/uftbesd/cls` does. Measured
-on one run: 17 minutes 53 seconds to download (about 2.3 MB/s) and 14 seconds to
-extract; `create_dataset`, `remove_long_short` and `prepare_labels` together took
+on one run (when the recipe still extracted the zip): 17 minutes 53 seconds to
+download (about 2.3 MB/s) and 14 seconds to extract; `create_dataset`, `remove_long_short` and `prepare_labels` together took
 131 seconds (create_dataset alone 107 s, almost all of it extracting the audio
 with ffmpeg).
 

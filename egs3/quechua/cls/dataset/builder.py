@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import logging
 import os
 import shutil
@@ -14,6 +15,11 @@ from typing import Iterator
 from xml.etree import ElementTree as ET
 
 from espnet3.components.data.dataset_builder import DatasetBuilder
+from espnet3.utils.archive_utils import (
+    iter_archive_members,
+    list_archive_members,
+    read_archive_member,
+)
 from espnet3.utils.config_utils import load_config_with_defaults
 from espnet3.utils.download_utils import download_url
 
@@ -37,14 +43,14 @@ _LABEL_MAP = {str(k): str(v) for k, v in _CFG["label_map"].items()}
 def iter_source_candidates(
     recipe_root: Path, source_dir: str | Path | None = None
 ) -> Iterator[Path]:
-    """Yield the directories that may hold the corpus tree, in order.
+    """Yield the directories that may hold the corpus archive, in order.
 
     Args:
         recipe_root: Resolved recipe directory.
         source_dir: Explicit location, tried first when given.
 
     Yields:
-        Path: Candidate corpus roots, most specific first.
+        Path: Candidate directories for ``archive_name``.
     """
     if source_dir:
         yield Path(source_dir).expanduser()
@@ -54,51 +60,33 @@ def iter_source_candidates(
     yield recipe_root / _CFG["dataset_path"]
 
 
-def missing_source_entries(root: Path) -> list[str]:
-    """Return the corpus entries that are absent under ``root``.
-
-    Args:
-        root: Candidate corpus root.
-
-    Returns:
-        list[str]: Paths that a complete source tree would contain.
-    """
-    audio_dir = root / str(_CFG["audio_subdir"])
-    missing = []
-    if not (audio_dir.is_dir() and any(audio_dir.glob("*.wav"))):
-        missing.append(str(audio_dir))
-    metadata = root / str(_CFG["metadata_name"])
-    if not metadata.is_file():
-        missing.append(str(metadata))
-    return missing
-
-
-def resolve_source_root(
+def resolve_source_archive(
     recipe_root: Path, source_dir: str | Path | None = None
 ) -> Path:
-    """Return the first candidate holding both the audio and the table.
+    """Return the first candidate directory's copy of the corpus archive.
 
     Args:
         recipe_root: Resolved recipe directory.
         source_dir: Explicit location, tried first when given.
 
     Returns:
-        Path: Corpus root containing ``Audios/`` and ``Data/``.
+        Path: The archive as published (``archive_name``).
 
     Raises:
-        FileNotFoundError: If no candidate is complete.
+        FileNotFoundError: If no candidate holds the archive.
     """
+    archive_name = str(_CFG["archive_name"])
     checked = []
     for candidate in iter_source_candidates(recipe_root, source_dir):
-        missing = missing_source_entries(candidate)
-        if not missing:
-            return candidate
-        checked.append(f"{candidate} (missing: {', '.join(missing)})")
+        archive = candidate / archive_name
+        if archive.is_file():
+            return archive
+        checked.append(str(archive))
     raise FileNotFoundError(
-        "Quechua Collao source tree not found. Checked:\n  "
+        "Quechua Collao archive not found. Checked:\n  "
         + "\n  ".join(checked)
-        + f"\nSet ${_CFG['source_env_var']} to a corpus root, or let "
-        "`prepare_source` download it."
+        + f"\nSet ${_CFG['source_env_var']} to the directory holding "
+        f"{archive_name}, or let `prepare_source` download it."
     )
 
 
@@ -140,66 +128,39 @@ def _verify_md5(archive: Path, expected: str) -> None:
     logger.info("Checksum verified: %s", actual)
 
 
-def _extract_zip(archive: Path, destination: Path) -> None:
-    """Extract one zip archive into ``destination``.
-
-    Members are checked against the destination first: ``ZipFile.extractall``
-    does not reject absolute paths or ``..`` components on its own.
-
-    Args:
-        archive: Archive to read.
-        destination: Directory to extract into.
-
-    Raises:
-        ValueError: If a member would be written outside ``destination``.
-        zipfile.BadZipFile: If the archive is invalid.
-    """
-    logger.info("Extracting %s", archive.name)
-    destination = destination.resolve()
-    with zipfile.ZipFile(archive) as zf:
-        for name in zf.namelist():
-            if not (destination / name).resolve().is_relative_to(destination):
-                raise ValueError(f"{archive.name} escapes its destination: {name}")
-        zf.extractall(path=destination)
-
-
 def _download_source(destination: Path) -> None:
-    """Fetch, verify and unpack the corpus archive.
+    """Fetch and verify the corpus archive, keeping it as published.
 
     Args:
-        destination: Directory to unpack into.
+        destination: Directory to store the archive in.
 
     Raises:
         urllib.error.URLError: If the download fails.
         ValueError: If the checksum does not match.
-        zipfile.BadZipFile: If the archive cannot be extracted.
     """
     destination.mkdir(parents=True, exist_ok=True)
     archive_path = destination / str(_CFG["archive_name"])
     part = archive_path.with_suffix(archive_path.suffix + ".part")
     logger.info("Downloading %s (about 3.8 GB)", archive_path.name)
     download_url(str(_CFG["download_url"]), part, logger=logger)
+    _verify_md5(part, str(_CFG["archive_md5"]))
     part.rename(archive_path)
-    _verify_md5(archive_path, str(_CFG["archive_md5"]))
-    _extract_zip(archive_path, destination)
-    if _CFG.get("remove_archive", False):
-        archive_path.unlink(missing_ok=True)
 
 
-def read_sheet(path: Path, index: int) -> list[list[str | None]]:
+def read_sheet(workbook: bytes, index: int) -> list[list[str | None]]:
     """Read one sheet of an xlsx workbook.
 
     An xlsx file is a zip of XML, so it is read here with the standard library
     rather than adding a spreadsheet dependency for one table.
 
     Args:
-        path: Workbook to read.
+        workbook: Content of the workbook file.
         index: 1-based sheet number.
 
     Returns:
         list[list[str | None]]: Cell values, row by row.
     """
-    with zipfile.ZipFile(path) as zf:
+    with zipfile.ZipFile(io.BytesIO(workbook)) as zf:
         shared: list[str] = []
         if "xl/sharedStrings.xml" in zf.namelist():
             root = ET.fromstring(zf.read("xl/sharedStrings.xml"))
@@ -221,26 +182,27 @@ def read_sheet(path: Path, index: int) -> list[list[str | None]]:
     return rows
 
 
-def read_entries(source_root: Path) -> list[dict[str, str]]:
+def read_entries(archive: Path) -> list[dict[str, str]]:
     """Read the table into one row per recording, applying the repairs.
 
     Args:
-        source_root: Corpus root.
+        archive: Corpus archive.
 
     Returns:
-        list[dict[str, str]]: Keys ``utt_id``, ``source``, ``speaker`` and
-        ``label``.
+        list[dict[str, str]]: Keys ``utt_id``, ``source`` (member name),
+        ``speaker`` and ``label``.
 
     Raises:
         ValueError: If a row carries an emotion outside ``emotions``.
         FileNotFoundError: If a recording named in the table is absent.
     """
     rows = read_sheet(
-        source_root / str(_CFG["metadata_name"]), int(_CFG["metadata_sheet"])
+        read_archive_member(archive, str(_CFG["metadata_name"])),
+        int(_CFG["metadata_sheet"]),
     )
     fix_actor = {str(k): str(v) for k, v in _CFG["fix_actor"].items()}
     to_a5 = {str(x) for x in _CFG["reassign_to_a5"]}
-    audio_dir = source_root / str(_CFG["audio_subdir"])
+    audio_subdir = str(_CFG["audio_subdir"])
 
     entries = []
     n_fixed = n_moved = 0
@@ -260,7 +222,7 @@ def read_entries(source_root: Path) -> list[dict[str, str]]:
         entries.append(
             {
                 "utt_id": f"quechua-{speaker}-{emotion}-{audio}",
-                "source": str(audio_dir / f"{audio}.wav"),
+                "source": f"{audio_subdir}/{audio}.wav",
                 "speaker": speaker,
                 "label": _LABEL_MAP[emotion],
             }
@@ -272,11 +234,12 @@ def read_entries(source_root: Path) -> list[dict[str, str]]:
             "Reassigned %d recording(s) to a5; see dataset/config.yaml", n_moved
         )
 
-    missing = [e for e in entries if not Path(e["source"]).is_file()]
+    members = set(list_archive_members(archive))
+    missing = [e for e in entries if e["source"] not in members]
     if missing:
         raise FileNotFoundError(
-            f"{len(missing)} recording(s) named in the table are absent under "
-            f"{audio_dir}, starting with {Path(missing[0]['source']).name}."
+            f"{len(missing)} recording(s) named in the table are absent from "
+            f"{archive}, starting with {missing[0]['source']}."
         )
     logger.info(
         "Read %d recording(s) from %d speaker(s)",
@@ -329,9 +292,9 @@ class QuechuaBuilder(DatasetBuilder):
         source_dir: str | Path | None = None,
         **_kwargs,
     ) -> bool:
-        """Check whether a complete source tree is reachable."""
+        """Check whether the corpus archive is reachable."""
         try:
-            resolve_source_root(Path(recipe_dir).resolve(), source_dir)
+            resolve_source_archive(Path(recipe_dir).resolve(), source_dir)
         except FileNotFoundError:
             return False
         return True
@@ -342,7 +305,10 @@ class QuechuaBuilder(DatasetBuilder):
         source_dir: str | Path | None = None,
         **_kwargs,
     ) -> None:
-        """Download and unpack the corpus unless it is already available.
+        """Download the corpus archive unless it is already available.
+
+        The archive is kept as published; `build()` reads the recordings from
+        it without extracting them.
 
         Args:
             recipe_dir: Recipe directory, used to resolve relative locations.
@@ -350,7 +316,7 @@ class QuechuaBuilder(DatasetBuilder):
                 variable and the recipe-local download directory.
 
         Raises:
-            FileNotFoundError: If the tree is still incomplete afterwards.
+            FileNotFoundError: If the archive is still missing afterwards.
             ValueError: If the archive fails its checksum.
         """
         recipe_root = Path(recipe_dir).resolve()
@@ -360,7 +326,7 @@ class QuechuaBuilder(DatasetBuilder):
 
         destination = next(iter_source_candidates(recipe_root, source_dir))
         _download_source(destination)
-        resolve_source_root(recipe_root, source_dir)
+        resolve_source_archive(recipe_root, source_dir)
 
     def is_built(self, recipe_dir: str | Path, **_kwargs) -> bool:
         """Check whether every split manifest already exists."""
@@ -384,10 +350,11 @@ class QuechuaBuilder(DatasetBuilder):
 
         Raises:
             FileNotFoundError: If the corpus or ``ffmpeg`` cannot be found.
+            ValueError: If the archive fails its checksum.
             subprocess.CalledProcessError: If a resample fails.
         """
         recipe_root = Path(recipe_dir).resolve()
-        source_root = resolve_source_root(recipe_root, source_dir)
+        archive = resolve_source_archive(recipe_root, source_dir)
         data_root = resolve_data_root(recipe_root)
 
         ffmpeg = shutil.which("ffmpeg")
@@ -400,22 +367,27 @@ class QuechuaBuilder(DatasetBuilder):
         wav_dir.mkdir(parents=True, exist_ok=True)
         sampling_rate = str(_CFG["sampling_rate"])
 
-        entries = read_entries(source_root)
+        _verify_md5(archive, str(_CFG["archive_md5"]))
+        entries = read_entries(archive)
         assignment = assign_splits([e["speaker"] for e in entries])
 
-        rows: dict[str, list[tuple[str, str, str]]] = {
-            split: [] for split in _CFG["manifest_paths"]
-        }
+        # A member may be named by more than one row, so map it to every
+        # output it feeds.
+        targets: dict[str, list[Path]] = {}
         for entry in entries:
             wav = wav_dir / f"{entry['utt_id']}.wav"
             if not wav.is_file():
+                targets.setdefault(entry["source"], []).append(wav)
+        logger.info("Converting %d recording(s) from %s", len(targets), archive.name)
+        for name, data in iter_archive_members(archive, list(targets)):
+            for wav in targets[name]:
                 # `-f wav` sets the format, so the `.part` extension is fine.
                 part = wav.with_suffix(wav.suffix + ".part")
                 subprocess.run(
                     [
                         ffmpeg,
                         "-i",
-                        entry["source"],
+                        "pipe:0",
                         "-ac",
                         "1",
                         "-ar",
@@ -428,9 +400,16 @@ class QuechuaBuilder(DatasetBuilder):
                         "error",
                         str(part),
                     ],
+                    input=data,
                     check=True,
                 )
                 part.replace(wav)
+
+        rows: dict[str, list[tuple[str, str, str]]] = {
+            split: [] for split in _CFG["manifest_paths"]
+        }
+        for entry in entries:
+            wav = wav_dir / f"{entry['utt_id']}.wav"
             rows[assignment[entry["speaker"]]].append(
                 (entry["utt_id"], str(wav.resolve()), entry["label"])
             )

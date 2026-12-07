@@ -2,7 +2,9 @@ builder:
   # Source layout ---------------------------------------------------------
   # `LEGOv2/corpus/csv/interactions.csv` (one row per system-user exchange,
   # semicolon-separated, Latin-1) and the utterance recordings in
-  # `LEGOv2/audio/<date>/<call>/<n>.wav`.
+  # `LEGOv2/audio/<date>/<call>/<n>.wav`, both read from the published zip
+  # without extracting it. Point `LEGOV2` at the directory holding
+  # `archive_name`, or let the recipe download it into `<recipe_dir>/download`.
   source_env_var: LEGOV2
   dataset_path: download
   interactions_csv: LEGOv2/corpus/csv/interactions.csv
@@ -11,19 +13,13 @@ builder:
   # Download --------------------------------------------------------------
   # Direct download from the University of Bamberg (no login). The archive
   # also holds features, MySQL dumps and 3,000+ calls' worth of files this
-  # recipe does not use; only the csv, the licence and the wav files are
-  # extracted.
+  # recipe does not use; only the csv and the labelled wav files are read.
   archive_url: https://data.ds.uni-bamberg.de/LEGO/LEGOv2.zip
   archive_name: LEGOv2.zip
   archive_size: 1187741413
   archive_sha256: 67a41f6daa139df1dd610ef47ffcd1644cdb75ba813fcbb593d231725b26761c
-  extract_members:
-    - LEGOv2/corpus/csv/interactions.csv
-    - LEGOv2/license.txt
-    - LEGOv2/readme.txt
-  remove_archive: true
-  # Labelled utterances present in the archive; fewer means an interrupted
-  # extraction.
+  # Labelled utterances present in the archive; fewer means a damaged
+  # download.
   expected_labelled: 4832
 
   # Labels ----------------------------------------------------------------

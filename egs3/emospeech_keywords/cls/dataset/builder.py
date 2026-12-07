@@ -1,4 +1,4 @@
-"""EmoSpeech (keyword) dataset builder (manually obtained Kaggle archive)."""
+"""EmoSpeech (keyword) dataset builder (Kaggle archive, read without extracting)."""
 
 from __future__ import annotations
 
@@ -8,13 +8,13 @@ import os
 import re
 import shutil
 import subprocess
-import zipfile
 from importlib import resources
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from random import Random
 from typing import Iterator
 
 from espnet3.components.data.dataset_builder import DatasetBuilder
+from espnet3.utils.archive_utils import iter_archive_members, list_archive_members
 from espnet3.utils.config_utils import load_config_with_defaults
 
 logger = logging.getLogger(__name__)
@@ -43,14 +43,14 @@ _DROP_KEYWORDS = {str(k).lower() for k in _CFG["drop_keywords"]}
 def iter_source_candidates(
     recipe_root: Path, source_dir: str | Path | None = None
 ) -> Iterator[Path]:
-    """Yield the directories that may hold the extracted archive, in order.
+    """Yield the directories that may hold the Kaggle archive, in order.
 
     Args:
         recipe_root: Resolved recipe directory.
         source_dir: Explicit location, tried first when given.
 
     Yields:
-        Path: Candidate corpus roots, most specific first.
+        Path: Candidate directories for ``archive_name``.
     """
     if source_dir:
         yield Path(source_dir).expanduser()
@@ -60,40 +60,36 @@ def iter_source_candidates(
     yield recipe_root / _CFG["dataset_path"]
 
 
-def resolve_source_root(
+def resolve_source_archive(
     recipe_root: Path, source_dir: str | Path | None = None
 ) -> Path:
-    """Return the first candidate holding the full set of recordings.
-
-    Recordings are searched recursively, since they sit in one directory per
-    recording location.
+    """Return the first candidate directory's copy of the Kaggle archive.
 
     Args:
         recipe_root: Resolved recipe directory.
         source_dir: Explicit location, tried first when given.
 
     Returns:
-        Path: Corpus root holding all recordings below it.
+        Path: The archive as downloaded (``archive_name``).
 
     Raises:
-        FileNotFoundError: If no candidate holds ``expected_files`` recordings.
+        FileNotFoundError: If no candidate holds the archive.
     """
+    archive_name = str(_CFG["archive_name"])
     checked = []
     for candidate in iter_source_candidates(recipe_root, source_dir):
-        if (
-            candidate.is_dir()
-            and sum(1 for _ in candidate.rglob("*.wav")) >= _CFG["expected_files"]
-        ):
-            return candidate
-        checked.append(str(candidate))
+        archive = candidate / archive_name
+        if archive.is_file():
+            return archive
+        checked.append(str(archive))
     raise FileNotFoundError(
-        "Complete EmoSpeech (keyword) audio not found. Checked:\n  "
+        "EmoSpeech (keyword) archive not found. Checked:\n  "
         + "\n  ".join(checked)
         + "\nLet `prepare_source` download it with the Kaggle CLI (an API token "
         "in ~/.kaggle/access_token or $KAGGLE_API_TOKEN), or download the "
         f"archive from {_CFG['kaggle_url']} (a free Kaggle "
-        "account is needed), extract it, and set "
-        f"${_CFG['source_env_var']} to the extracted directory."
+        f"account is needed), save it as {archive_name} without extracting it, "
+        f"and set ${_CFG['source_env_var']} to the directory holding it."
     )
 
 
@@ -112,7 +108,35 @@ def resolve_data_root(recipe_root: Path) -> Path:
     return recipe_root / _CFG["data_path"]
 
 
-def read_entries(source_root: Path) -> list[dict[str, str]]:
+def _list_wavs(archive: Path) -> list[str]:
+    """List the recordings of the archive, in path order.
+
+    Args:
+        archive: Kaggle archive.
+
+    Returns:
+        list[str]: Member names ending in ``.wav``, sorted as paths. macOS
+        metadata (``__MACOSX/``, ``._*``) is left out.
+
+    Raises:
+        FileNotFoundError: If fewer than ``expected_files`` recordings are found.
+    """
+    names = [
+        name
+        for name in list_archive_members(archive)
+        if name.endswith(".wav")
+        and "__MACOSX" not in name.split("/")
+        and not PurePosixPath(name).name.startswith("._")
+    ]
+    if len(names) < int(_CFG["expected_files"]):
+        raise FileNotFoundError(
+            f"{archive} holds {len(names)} wav file(s); expected "
+            f"{_CFG['expected_files']}. Download it again."
+        )
+    return sorted(names, key=PurePosixPath)
+
+
+def read_entries(archive: Path) -> list[dict[str, str]]:
     """Collect the recordings, taking the label from the file name.
 
     Recordings with the same audio content are kept once (the first path in
@@ -120,47 +144,59 @@ def read_entries(source_root: Path) -> list[dict[str, str]]:
     holding a ``drop_keywords`` keyword are skipped. Both counts are logged.
 
     Args:
-        source_root: Corpus root with the recordings somewhere below it.
+        archive: Kaggle archive.
 
     Returns:
-        list[dict[str, str]]: Keys ``utt_id``, ``source`` and ``label``.
+        list[dict[str, str]]: Keys ``utt_id``, ``source`` (member name) and
+        ``label``.
 
     Raises:
         ValueError: If a file name does not parse, an emotion is unknown, or
             two files map to the same utterance id.
         FileNotFoundError: If no recording is left.
     """
-    entries = []
-    seen_ids: dict[str, Path] = {}
-    seen_audio: dict[str, Path] = {}
-    n_duplicate = 0
+    kept = []
     n_dropped = 0
-    for wav in sorted(source_root.rglob("*.wav")):
+    for name in _list_wavs(archive):
+        wav = PurePosixPath(name)
         fields = FILENAME_RE.match(wav.name)
         if fields is None:
-            raise ValueError(f"Unexpected file name: {wav}")
+            raise ValueError(f"Unexpected file name: {name}")
         emotion = fields["emotion"].lower()
         if emotion in _DROP_CODES or fields["keyword"].lower() in _DROP_KEYWORDS:
             n_dropped += 1
             continue
         if emotion not in _EMOTION_MAP:
             raise ValueError(
-                f"Unknown emotion {fields['emotion']!r} in {wav}. "
+                f"Unknown emotion {fields['emotion']!r} in {name}. "
                 f"Known: {sorted(_EMOTION_MAP)}"
             )
-        digest = hashlib.md5(wav.read_bytes()).hexdigest()
+        kept.append((name, emotion))
+
+    digests = {
+        name: hashlib.md5(data).hexdigest()
+        for name, data in iter_archive_members(archive, [n for n, _ in kept])
+    }
+
+    entries = []
+    seen_ids: dict[str, str] = {}
+    seen_audio: dict[str, str] = {}
+    n_duplicate = 0
+    for name, emotion in kept:
+        wav = PurePosixPath(name)
+        digest = digests[name]
         if _CFG["exclude_duplicates"] and digest in seen_audio:
             n_duplicate += 1
             continue
-        seen_audio[digest] = wav
+        seen_audio[digest] = name
         stem = f"{wav.parent.name}-{wav.stem}".replace(" ", "_")
         if stem in seen_ids:
-            raise ValueError(f"Duplicate utterance id: {wav} and {seen_ids[stem]}")
-        seen_ids[stem] = wav
+            raise ValueError(f"Duplicate utterance id: {name} and {seen_ids[stem]}")
+        seen_ids[stem] = name
         entries.append(
             {
                 "utt_id": f"emospeech_keywords-{stem}",
-                "source": str(wav),
+                "source": name,
                 "label": _EMOTION_MAP[emotion],
             }
         )
@@ -172,7 +208,7 @@ def read_entries(source_root: Path) -> list[dict[str, str]]:
         n_dropped,
     )
     if not entries:
-        raise FileNotFoundError(f"No EmoSpeech (keyword) audio under {source_root}")
+        raise FileNotFoundError(f"No EmoSpeech (keyword) audio in {archive}")
     return entries
 
 
@@ -222,82 +258,52 @@ def assign_splits(entries: list[dict[str, str]]) -> dict[str, str]:
 
 
 def _download_source(destination: Path) -> None:
-    """Fetch the corpus from Kaggle and unpack it into ``destination``.
+    """Fetch the Kaggle archive into ``destination``, keeping it as downloaded.
 
     Kaggle is the only distribution point, so the Kaggle CLI and an API token
-    are required, as in ``egs3/jlcorpus/cls``.
+    are required, as in ``egs3/jlcorpus/cls``. The CLI writes into a staging
+    folder; the archive is moved to ``archive_name`` once it holds every
+    recording. Kaggle publishes no checksum.
 
     Args:
-        destination: Directory to unpack into.
+        destination: Directory to store the archive in.
 
     Raises:
         RuntimeError: If the Kaggle CLI is missing.
         subprocess.CalledProcessError: If the download fails.
-        FileNotFoundError: If Kaggle wrote no archive.
-        zipfile.BadZipFile: If the archive cannot be extracted.
+        FileNotFoundError: If Kaggle wrote no archive, or it holds too few
+            recordings.
     """
     if shutil.which("kaggle") is None:
         raise RuntimeError(
-            "The `kaggle` command is required to download EmoSpeech (keyword), which is "
-            "published on Kaggle. Install it with `pip install kaggle`, then put "
-            "an API token from https://www.kaggle.com/settings/api in "
+            "The `kaggle` command is required to download EmoSpeech (keyword), "
+            "which is published on Kaggle. Install it with `pip install kaggle`, "
+            "then put an API token from https://www.kaggle.com/settings/api in "
             "~/.kaggle/access_token or in $KAGGLE_API_TOKEN."
         )
-    destination.mkdir(parents=True, exist_ok=True)
+    archive_name = str(_CFG["archive_name"])
+    staging = destination / f"{archive_name}.part"
+    staging.mkdir(parents=True, exist_ok=True)
     dataset = str(_CFG["kaggle_dataset"])
     logger.info("Downloading %s from Kaggle", dataset)
     subprocess.run(
-        ["kaggle", "datasets", "download", "-d", dataset, "-p", str(destination)],
+        ["kaggle", "datasets", "download", "-d", dataset, "-p", str(staging)],
         check=True,
     )
-
-    archives = sorted(destination.glob("*.zip"))
-    if not archives:
-        raise FileNotFoundError(f"Kaggle wrote no archive into {destination}")
-    for archive in archives:
-        _extract_zip(archive, destination)
-        if _CFG.get("remove_archive", False):
-            archive.unlink(missing_ok=True)
-
-
-def _extract_zip(archive: Path, destination: Path) -> None:
-    """Extract one zip archive into ``destination``.
-
-    Only members starting with ``extract_prefix`` and ending with
-    ``extract_suffix`` (both optional in ``dataset/config.yaml``) are written.
-    Members are checked against the destination first: ``ZipFile.extractall``
-    does not reject absolute paths or ``..`` components on its own.
-
-    Args:
-        archive: Archive to read.
-        destination: Directory to extract into.
-
-    Raises:
-        ValueError: If a member would be written outside ``destination``.
-        zipfile.BadZipFile: If the archive is invalid.
-    """
-    prefix = str(_CFG.get("extract_prefix") or "")
-    suffix = str(_CFG.get("extract_suffix") or "").lower()
-    logger.info("Extracting %s", archive.name)
-    destination = destination.resolve()
-    with zipfile.ZipFile(archive) as zf:
-        members = [
-            name
-            for name in zf.namelist()
-            if name.startswith(prefix) and name.lower().endswith(suffix)
-        ]
-        for name in members:
-            if not (destination / name).resolve().is_relative_to(destination):
-                raise ValueError(f"{archive.name} escapes its destination: {name}")
-        zf.extractall(path=destination, members=members)
+    downloaded = staging / archive_name
+    if not downloaded.is_file():
+        raise FileNotFoundError(f"Kaggle wrote no {archive_name} into {staging}")
+    _list_wavs(downloaded)
+    downloaded.rename(destination / archive_name)
+    staging.rmdir()
 
 
 class EmospeechKeywordsBuilder(DatasetBuilder):
     """Prepare EmoSpeech (keyword) for the classification recipe.
 
-    `build()` copies every recording (already 16 kHz mono) into the shared
-    layout and writes one manifest per split, drawn as a label-stratified random
-    split (see :func:`assign_splits`).
+    `build()` reads every recording (already 16 kHz mono) from the Kaggle
+    archive, writes it in the shared layout and writes one manifest per split,
+    drawn as a label-stratified random split (see :func:`assign_splits`).
     """
 
     def is_source_prepared(
@@ -306,9 +312,9 @@ class EmospeechKeywordsBuilder(DatasetBuilder):
         source_dir: str | Path | None = None,
         **_kwargs,
     ) -> bool:
-        """Check whether a EmoSpeech (keyword) source tree is reachable."""
+        """Check whether the EmoSpeech (keyword) archive is reachable."""
         try:
-            resolve_source_root(Path(recipe_dir).resolve(), source_dir)
+            resolve_source_archive(Path(recipe_dir).resolve(), source_dir)
         except FileNotFoundError:
             return False
         return True
@@ -319,7 +325,10 @@ class EmospeechKeywordsBuilder(DatasetBuilder):
         source_dir: str | Path | None = None,
         **_kwargs,
     ) -> None:
-        """Download and unpack the corpus unless it is already available.
+        """Download the Kaggle archive unless it is already available.
+
+        The archive is kept as downloaded; `build()` reads the recordings from
+        it without extracting them.
 
         Args:
             recipe_dir: Recipe directory, used to resolve relative locations.
@@ -327,7 +336,7 @@ class EmospeechKeywordsBuilder(DatasetBuilder):
                 variable and the recipe-local download directory.
 
         Raises:
-            FileNotFoundError: If the tree is still incomplete afterwards.
+            FileNotFoundError: If the archive is still missing afterwards.
             RuntimeError: If the Kaggle CLI is missing.
         """
         recipe_root = Path(recipe_dir).resolve()
@@ -337,7 +346,7 @@ class EmospeechKeywordsBuilder(DatasetBuilder):
 
         destination = next(iter_source_candidates(recipe_root, source_dir))
         _download_source(destination)
-        resolve_source_root(recipe_root, source_dir)
+        resolve_source_archive(recipe_root, source_dir)
 
     def is_built(self, recipe_dir: str | Path, **_kwargs) -> bool:
         """Check whether every split manifest already exists."""
@@ -364,7 +373,7 @@ class EmospeechKeywordsBuilder(DatasetBuilder):
             subprocess.CalledProcessError: If a resample fails.
         """
         recipe_root = Path(recipe_dir).resolve()
-        source_root = resolve_source_root(recipe_root, source_dir)
+        archive = resolve_source_archive(recipe_root, source_dir)
         data_root = resolve_data_root(recipe_root)
 
         ffmpeg = shutil.which("ffmpeg")
@@ -377,36 +386,46 @@ class EmospeechKeywordsBuilder(DatasetBuilder):
         wav_dir.mkdir(parents=True, exist_ok=True)
         sampling_rate = str(_CFG["sampling_rate"])
 
-        entries = read_entries(source_root)
+        entries = read_entries(archive)
         assignment = assign_splits(entries)
+
+        by_member = {entry["source"]: entry for entry in entries}
+        pending = [
+            name
+            for name, entry in by_member.items()
+            if not (wav_dir / f"{entry['utt_id']}.wav").is_file()
+        ]
+        logger.info("Converting %d recording(s) from %s", len(pending), archive.name)
+        for name, data in iter_archive_members(archive, pending):
+            wav = wav_dir / f"{by_member[name]['utt_id']}.wav"
+            part = wav.with_suffix(wav.suffix + ".part")
+            subprocess.run(
+                [
+                    ffmpeg,
+                    "-i",
+                    "pipe:0",
+                    "-ac",
+                    "1",
+                    "-ar",
+                    sampling_rate,
+                    "-f",
+                    "wav",
+                    "-y",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    str(part),
+                ],
+                input=data,
+                check=True,
+            )
+            part.replace(wav)
 
         rows: dict[str, list[tuple[str, str, str]]] = {
             split: [] for split in _CFG["manifest_paths"]
         }
         for entry in entries:
             wav = wav_dir / f"{entry['utt_id']}.wav"
-            if not wav.is_file():
-                part = wav.with_suffix(wav.suffix + ".part")
-                subprocess.run(
-                    [
-                        ffmpeg,
-                        "-i",
-                        entry["source"],
-                        "-ac",
-                        "1",
-                        "-ar",
-                        sampling_rate,
-                        "-f",
-                        "wav",
-                        "-y",
-                        "-hide_banner",
-                        "-loglevel",
-                        "error",
-                        str(part),
-                    ],
-                    check=True,
-                )
-                part.replace(wav)
             rows[assignment[entry["utt_id"]]].append(
                 (entry["utt_id"], str(wav.resolve()), entry["label"])
             )

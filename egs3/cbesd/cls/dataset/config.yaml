@@ -1,5 +1,6 @@
 builder:
   # Source layout ---------------------------------------------------------
+  # The Kaggle zip is kept as it is and read without extracting it. Inside,
   # `BESD/<TELUGU|ENGLISH>/<ANGER|DISGUST|FEAR|HAPPY|NEUTRAL|SAD>/*.wav`, named
   # like `1.TF_12_angry_1.wav` or `1.EF_12 Angry_1.wav`: the child's number,
   # language (T/E) and sex (F/M), the child's age (both per the Kaggle
@@ -11,12 +12,13 @@ builder:
   # Download --------------------------------------------------------------
   # `prepare_source` fetches the zip with the Kaggle CLI, which needs an API
   # token (~/.kaggle/access_token or $KAGGLE_API_TOKEN), as jlcorpus/cls does.
-  # A zip fetched by hand also works: extract it so that `BESD/` lies inside
-  # `$CBESD`.
+  # The CLI names it `archive_name`; a zip fetched by hand from the web page
+  # also works once renamed to it and placed in `$CBESD`. Kaggle publishes no
+  # checksum.
   request_url: https://www.kaggle.com/datasets/pranuthi19/bilingual-emotion-speech-datasetbesd
   kaggle_dataset: pranuthi19/bilingual-emotion-speech-datasetbesd
-  remove_archive: true
-  # Fewer files means an interrupted extraction.
+  archive_name: bilingual-emotion-speech-datasetbesd.zip
+  # Fewer wav files means a damaged download.
   expected_files: 4204
 
   # Labels ----------------------------------------------------------------

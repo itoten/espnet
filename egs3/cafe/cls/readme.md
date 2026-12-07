@@ -21,7 +21,7 @@ ffmpeg.
 Two environment variables control where the data lives. Both are optional and
 default to `download/` and `data/` under the recipe.
 
-- `CAFE` — an extracted `CaFE_48k.zip`, or where to download it to
+- `CAFE` — the directory holding `CaFE_48k.zip` (kept as downloaded and not extracted), or where to download it to
 - `CAFE_OUTPUT` — where the resampled audio and manifests are written
 
 ## The data
@@ -67,7 +67,9 @@ How these were counted: the emotion directory of each file (the letter in the fi
 ## Download
 
 `prepare_source` downloads `CaFE_48k.zip` (187 MB, the 48 kHz / 16-bit
-release) from [Zenodo](https://zenodo.org/records/1478765). The 192 kHz /
+release) from [Zenodo](https://zenodo.org/records/1478765), checks it against
+the md5 the record lists and keeps it as downloaded; `create_dataset` reads the
+recordings straight from the zip, without extracting it. The 192 kHz /
 24-bit release holds the same recordings and is not used. The corpus is
 CC BY-NC-SA 4.0.
 

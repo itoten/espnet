@@ -21,7 +21,7 @@ to 16 kHz.
 Two environment variables control where the data lives. Both are optional and
 default to `download/` and `data/` under the recipe.
 
-- `POLISHEMO` — the extracted archive, or where to download it to
+- `POLISHEMO` — the directory holding `Speech_emotions.zip` (kept as downloaded and not extracted), or where to download it to
 - `POLISHEMO_OUTPUT` — where the converted audio and manifests are written
 
 ## The data
@@ -61,9 +61,11 @@ How these were counted: the letter before the underscore in each file name (five
 
 ## Download
 
-`prepare_source` downloads the archive (28 MB) from MOST Wiedzy Open Research
-Data, licensed CC BY 4.0. The record publishes no checksum, so the download is
-checked only by the number of recordings (450).
+`prepare_source` downloads the archive (`Speech_emotions.zip`, 28 MB) from MOST
+Wiedzy Open Research Data, licensed CC BY 4.0, and keeps it as downloaded;
+`create_dataset` reads the recordings straight from it, without extracting. The
+record publishes no checksum, so the download is checked by its byte size and the
+number of recordings (450).
 
 ## Splits
 

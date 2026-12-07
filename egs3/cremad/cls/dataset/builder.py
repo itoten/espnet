@@ -5,12 +5,18 @@ from __future__ import annotations
 import logging
 import os
 import re
+import shutil
 import subprocess
 from importlib import resources
 from pathlib import Path
 from typing import Iterator
 
 from espnet3.components.data.dataset_builder import DatasetBuilder
+from espnet3.utils.archive_utils import (
+    iter_archive_members,
+    list_archive_members,
+    pack_directory_to_tar,
+)
 from espnet3.utils.config_utils import load_config_with_defaults
 
 logger = logging.getLogger(__name__)
@@ -35,14 +41,14 @@ _EMOTION_CODES = {str(k): str(v) for k, v in _CFG["emotion_codes"].items()}
 def iter_source_candidates(
     recipe_root: Path, source_dir: str | Path | None = None
 ) -> Iterator[Path]:
-    """Yield the directories that may hold the CREMA-D source tree, in order.
+    """Yield the directories that may hold the CREMA-D archive, in order.
 
     Args:
         recipe_root: Resolved recipe directory.
         source_dir: Explicit location, tried first when given.
 
     Yields:
-        Path: Candidate corpus roots, most specific first.
+        Path: Candidate directories for ``archive_name``.
     """
     if source_dir:
         yield Path(source_dir).expanduser()
@@ -52,53 +58,34 @@ def iter_source_candidates(
     yield recipe_root / _CFG["dataset_path"]
 
 
-def resolve_audio_dir(root: Path) -> Path | None:
-    """Return the directory of WAV files under ``root``, or None.
-
-    Accepts either the repository layout (``<root>/AudioWAV``) or a directory
-    of WAV files handed over directly, so a corpus copy that was flattened
-    elsewhere still works.
-
-    Args:
-        root: Candidate corpus root.
-
-    Returns:
-        Path | None: Directory containing the WAV files, or None when neither
-        layout matches.
-    """
-    nested = root / str(_CFG["audio_subdir"])
-    for candidate in (nested, root):
-        if candidate.is_dir() and any(candidate.glob("*.wav")):
-            return candidate
-    return None
-
-
-def resolve_source_root(
+def resolve_source_archive(
     recipe_root: Path, source_dir: str | Path | None = None
 ) -> Path:
-    """Return the first candidate that holds CREMA-D audio.
+    """Return the first candidate directory's copy of the packed audio.
 
     Args:
         recipe_root: Resolved recipe directory.
         source_dir: Explicit location, tried first when given.
 
     Returns:
-        Path: Directory containing the WAV files.
+        Path: The tar holding ``AudioWAV/*.wav`` (``archive_name``).
 
     Raises:
-        FileNotFoundError: If no candidate holds any WAV file.
+        FileNotFoundError: If no candidate holds the archive.
     """
+    archive_name = str(_CFG["archive_name"])
     checked = []
     for candidate in iter_source_candidates(recipe_root, source_dir):
-        audio_dir = resolve_audio_dir(candidate)
-        if audio_dir is not None:
-            return audio_dir
-        checked.append(str(candidate))
+        archive = candidate / archive_name
+        if archive.is_file():
+            return archive
+        checked.append(str(archive))
     raise FileNotFoundError(
-        "CREMA-D audio not found. Checked:\n  "
+        "CREMA-D archive not found. Checked:\n  "
         + "\n  ".join(checked)
-        + f"\nSet ${_CFG['source_env_var']} to a corpus root, or let "
-        "`prepare_source` download it."
+        + f"\nSet ${_CFG['source_env_var']} to the directory holding "
+        f"{archive_name}, or let `prepare_source` clone the repository and "
+        "pack it."
     )
 
 
@@ -138,50 +125,52 @@ def _require_git_lfs() -> None:
             "git-lfs is required to download CREMA-D: the corpus stores its "
             "audio in Git LFS, and a clone without it yields pointer files "
             "named *.wav. Install it (https://git-lfs.com) and retry, or set "
-            f"${_CFG['source_env_var']} to a corpus copy you already have."
+            f"${_CFG['source_env_var']} to a directory holding "
+            f"{_CFG['archive_name']}."
         ) from exc
 
 
-def _assert_real_audio(audio_dir: Path) -> None:
-    """Check that the WAV files are audio rather than Git LFS pointers.
+def _download_source(destination: Path) -> None:
+    """Clone the repository, fetch the WAV files and pack them into one tar.
+
+    The repository is cloned shallowly into a staging folder without its Git
+    LFS content, and only ``AudioWAV/*.wav`` is fetched from LFS (the MP3 and
+    video copies are not needed). ``AudioWAV/`` and the files in
+    ``pack_files`` are packed into ``archive_name``, named by their path in
+    the repository, and the staging folder is removed.
 
     Args:
-        audio_dir: Directory holding the corpus audio.
-
-    Raises:
-        RuntimeError: If the first file is not RIFF-headed.
-    """
-    sample = next(iter(sorted(audio_dir.glob("*.wav"))), None)
-    if sample is None:
-        return
-    with sample.open("rb") as fh:
-        header = fh.read(4)
-    if header != b"RIFF":
-        raise RuntimeError(
-            f"{sample} is not a WAV file (header {header!r}). Git LFS content "
-            "was probably not fetched; run `git lfs pull` inside "
-            f"{audio_dir.parent}."
-        )
-
-
-def _clone_repository(destination: Path) -> None:
-    """Shallow-clone the CREMA-D repository into ``destination``.
-
-    Args:
-        destination: Directory to clone into.
+        destination: Directory to store the archive in.
 
     Raises:
         RuntimeError: If git-lfs is unavailable.
-        subprocess.CalledProcessError: If the clone fails.
+        subprocess.CalledProcessError: If the clone or the LFS fetch fails.
     """
     _require_git_lfs()
-    destination.parent.mkdir(parents=True, exist_ok=True)
+    archive_name = str(_CFG["archive_name"])
+    staging = destination / f"{archive_name}.staging"
+    if staging.exists():
+        shutil.rmtree(staging)
+    repo, packed = staging / "repo", staging / "packed"
+    packed.mkdir(parents=True)
     url = str(_CFG["repo_url"])
-    logger.info("Cloning CREMA-D (about 600 MB of LFS audio) from %s", url)
+    audio_subdir = str(_CFG["audio_subdir"])
+    logger.info("Cloning CREMA-D from %s (about 600 MB of LFS audio)", url)
     subprocess.run(
-        ["git", "clone", "--depth", "1", url, str(destination)],
+        ["git", "clone", "--depth", "1", url, str(repo)],
+        env={**os.environ, "GIT_LFS_SKIP_SMUDGE": "1"},
         check=True,
     )
+    subprocess.run(
+        ["git", "lfs", "pull", "--include", f"{audio_subdir}/*.wav"],
+        cwd=repo,
+        check=True,
+    )
+    for name in [audio_subdir, *(str(f) for f in _CFG["pack_files"])]:
+        (repo / name).rename(packed / name)
+    names = pack_directory_to_tar(packed, destination / archive_name)
+    logger.info("Packed %d file(s) into %s", len(names), archive_name)
+    shutil.rmtree(staging)
 
 
 def parse_filename(name: str) -> dict[str, str] | None:
@@ -249,9 +238,8 @@ def assign_splits(speakers: list[str]) -> dict[str, str]:
 class CremaDBuilder(DatasetBuilder):
     """Prepare CREMA-D for the classification recipe.
 
-    The corpus is already distributed as 16 kHz mono WAV, so `build()` only
-    writes one manifest per split; the audio is read from wherever it was
-    downloaded or placed.
+    The corpus is already distributed as 16 kHz mono WAV, so `build()` copies
+    each file from the archive unchanged and writes one manifest per split.
     """
 
     def is_source_prepared(
@@ -260,9 +248,9 @@ class CremaDBuilder(DatasetBuilder):
         source_dir: str | Path | None = None,
         **_kwargs,
     ) -> bool:
-        """Check whether a directory of CREMA-D WAV files is reachable."""
+        """Check whether the packed CREMA-D audio is reachable."""
         try:
-            resolve_source_root(Path(recipe_dir).resolve(), source_dir)
+            resolve_source_archive(Path(recipe_dir).resolve(), source_dir)
         except FileNotFoundError:
             return False
         return True
@@ -273,7 +261,9 @@ class CremaDBuilder(DatasetBuilder):
         source_dir: str | Path | None = None,
         **_kwargs,
     ) -> None:
-        """Clone the corpus unless it is already available.
+        """Clone and pack the corpus unless the archive is already available.
+
+        The tar is not extracted; `build()` reads the WAV files from it.
 
         Args:
             recipe_dir: Recipe directory, used to resolve relative locations.
@@ -282,7 +272,7 @@ class CremaDBuilder(DatasetBuilder):
 
         Raises:
             subprocess.CalledProcessError: If the clone fails.
-            FileNotFoundError: If no audio is present after cloning.
+            FileNotFoundError: If the archive is still missing afterwards.
         """
         recipe_root = Path(recipe_dir).resolve()
         if self.is_source_prepared(recipe_dir, source_dir):
@@ -290,8 +280,8 @@ class CremaDBuilder(DatasetBuilder):
             return
 
         destination = next(iter_source_candidates(recipe_root, source_dir))
-        _clone_repository(destination)
-        resolve_source_root(recipe_root, source_dir)
+        _download_source(destination)
+        resolve_source_archive(recipe_root, source_dir)
 
     def is_built(self, recipe_dir: str | Path, **_kwargs) -> bool:
         """Check whether every split manifest already exists."""
@@ -307,11 +297,12 @@ class CremaDBuilder(DatasetBuilder):
         source_dir: str | Path | None = None,
         **_kwargs,
     ) -> None:
-        """Write one TSV manifest per split.
+        """Copy the WAV files out of the archive and write one manifest per split.
 
         Each row is ``utterance_id<TAB>wav_path<TAB>label``. Utterance ids are
         the file stems, which already encode speaker, sentence, emotion and
-        intensity.
+        intensity. The files are copied byte for byte (they are already
+        16 kHz mono) to ``<output>/wav/<id>.wav``.
 
         Args:
             recipe_dir: Recipe directory, used to resolve relative locations.
@@ -320,30 +311,45 @@ class CremaDBuilder(DatasetBuilder):
         Raises:
             FileNotFoundError: If the corpus audio cannot be found.
             ValueError: If the corpus holds too few speakers to split.
+            RuntimeError: If a file is a Git LFS pointer rather than audio.
         """
         recipe_root = Path(recipe_dir).resolve()
-        audio_dir = resolve_source_root(recipe_root, source_dir)
-        _assert_real_audio(audio_dir)
+        archive = resolve_source_archive(recipe_root, source_dir)
         data_root = resolve_data_root(recipe_root)
+        wav_dir = data_root / str(_CFG["wav_subdir"])
+        wav_dir.mkdir(parents=True, exist_ok=True)
 
         excluded: set[str] = set()
         if _CFG["exclude_duplicates"]:
             excluded |= {str(i) for i in _CFG["duplicate_ids"]}
         if _CFG["exclude_conflicting"]:
             excluded |= {str(i) for i in _CFG["conflicting_ids"]}
+        prefix = f"{_CFG['audio_subdir']}/"
+        members = sorted(
+            name
+            for name in list_archive_members(archive)
+            if name.startswith(prefix)
+            and "/" not in name[len(prefix) :]
+            and name.endswith(".wav")
+        )
         entries = []
+        sources = {}
         skipped = 0
-        for wav in sorted(audio_dir.glob("*.wav")):
-            fields = parse_filename(wav.name)
+        for member in members:
+            fields = parse_filename(member[len(prefix) :])
             if fields is None or fields["emotion"] not in _EMOTION_CODES:
                 skipped += 1
                 continue
-            if wav.stem in excluded:
+            stem = member[len(prefix) : -len(".wav")]
+            if stem in excluded:
                 continue
+            wav = wav_dir / f"{stem}.wav"
+            if not wav.is_file():
+                sources[member] = wav
             entries.append(
                 (
                     fields["actor"],
-                    wav.stem,
+                    stem,
                     str(wav.resolve()),
                     _EMOTION_CODES[fields["emotion"]],
                 )
@@ -351,7 +357,20 @@ class CremaDBuilder(DatasetBuilder):
         if skipped:
             logger.warning("Skipped %d file(s) with an unexpected name", skipped)
         if not entries:
-            raise FileNotFoundError(f"No CREMA-D audio under {audio_dir}")
+            raise FileNotFoundError(f"No CREMA-D audio in {archive}")
+
+        logger.info("Copying %d file(s) from %s", len(sources), archive.name)
+        for member, data in iter_archive_members(archive, sources):
+            if data[:4] != b"RIFF":
+                raise RuntimeError(
+                    f"{member} in {archive} is not a WAV file (header "
+                    f"{data[:4]!r}); Git LFS content was probably not fetched. "
+                    "Download and pack the corpus again."
+                )
+            wav = sources[member]
+            part = wav.with_suffix(wav.suffix + ".part")
+            part.write_bytes(data)
+            part.replace(wav)
 
         assignment = assign_splits([actor for actor, _, _, _ in entries])
         for split, relpath in _CFG["manifest_paths"].items():

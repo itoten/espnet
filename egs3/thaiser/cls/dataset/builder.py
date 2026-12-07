@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import logging
 import os
 import re
@@ -54,15 +53,49 @@ def iter_source_candidates(
     yield recipe_root / _CFG["dataset_path"]
 
 
-def load_labels(label_path: Path) -> dict[str, dict[str, Any]]:
-    """Read the label file and keep the recordings that have a usable majority.
+def _shard_paths() -> list[str]:
+    return [f"data/{name}" for name in _CFG["shards"]]
+
+
+def read_label_columns(source_root: Path) -> dict[str, dict[str, Any]]:
+    """Read the label columns of every row of the parquet files, without audio.
+
+    Args:
+        source_root: Directory holding the parquet files under ``data/``.
+
+    Returns:
+        dict[str, dict[str, Any]]: File name (``<recording>.flac``) to the
+        row's label columns, in release order.
+
+    Raises:
+        ValueError: If a file name occurs twice.
+    """
+    import pyarrow.parquet as pq
+
+    columns = ["audio_id", "assigned_emo", "majority_emo", "annotated", "agreement"]
+    raw: dict[str, dict[str, Any]] = {}
+    for shard in _shard_paths():
+        for row in pq.read_table(source_root / shard, columns=columns).to_pylist():
+            name = _flac_name(row["audio_id"])
+            if name in raw:
+                raise ValueError(f"Duplicate recording: {name}")
+            raw[name] = row
+    return raw
+
+
+def _flac_name(audio_id: str) -> str:
+    return audio_id if audio_id.endswith(".flac") else f"{audio_id}.flac"
+
+
+def load_labels(raw: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Keep the recordings that have a usable majority.
 
     A recording is kept when annotators reached a majority on one of the
     labels in ``emotion_map``. ``agreement`` is not applied here (see
     ``min_agreement`` in :meth:`ThaiSERBuilder.build`).
 
     Args:
-        label_path: ``emotion_label.json`` written by ``prepare_source``.
+        raw: File name to label columns, from :func:`read_label_columns`.
 
     Returns:
         dict[str, dict[str, Any]]: File name to ``speaker``, ``label``,
@@ -73,8 +106,6 @@ def load_labels(label_path: Path) -> dict[str, dict[str, Any]]:
         ValueError: If a file name is unexpected or the number of kept
             recordings differs from ``expected_files``.
     """
-    with label_path.open(encoding="utf-8") as fh:
-        raw = json.load(fh)
     labels = {}
     for name, annotation in raw.items():
         emotion = annotation["majority_emo"]
@@ -82,7 +113,7 @@ def load_labels(label_path: Path) -> dict[str, dict[str, Any]]:
             continue
         fields = FILENAME_RE.match(name)
         if fields is None:
-            raise ValueError(f"Unexpected recording name in {label_path}: {name}")
+            raise ValueError(f"Unexpected recording name: {name}")
         labels[name] = {
             "speaker": fields["speaker"],
             "label": _EMOTION_MAP[emotion],
@@ -92,7 +123,7 @@ def load_labels(label_path: Path) -> dict[str, dict[str, Any]]:
         }
     if len(labels) != _CFG["expected_files"]:
         raise ValueError(
-            f"{label_path} keeps {len(labels)} recordings, expected "
+            f"The release keeps {len(labels)} recordings, expected "
             f"{_CFG['expected_files']}"
         )
     return labels
@@ -101,36 +132,31 @@ def load_labels(label_path: Path) -> dict[str, dict[str, Any]]:
 def resolve_source_root(
     recipe_root: Path, source_dir: str | Path | None = None
 ) -> Path:
-    """Return the first candidate holding the label file and all its recordings.
-
-    Recordings are searched recursively below each candidate.
+    """Return the first candidate holding every parquet file of the release.
 
     Args:
         recipe_root: Resolved recipe directory.
         source_dir: Explicit location, tried first when given.
 
     Returns:
-        Path: Corpus root with every usable recording below it.
+        Path: Directory holding the files under their repository paths
+        (``data/train-NNNNN-of-00029.parquet``).
 
     Raises:
-        FileNotFoundError: If no candidate holds the label file and every
-            recording kept by :func:`load_labels`.
+        FileNotFoundError: If no candidate holds every file.
     """
     checked = []
     for candidate in iter_source_candidates(recipe_root, source_dir):
-        label_path = candidate / str(_CFG["label_file"])
-        if label_path.is_file():
-            labels = load_labels(label_path)
-            found = {flac.name for flac in candidate.rglob("*.flac")}
-            if labels.keys() <= found:
-                return candidate
-        checked.append(str(candidate))
+        missing = [n for n in _shard_paths() if not (candidate / n).is_file()]
+        if not missing:
+            return candidate
+        checked.append(f"{candidate} ({len(missing)} missing, e.g. {missing[0]})")
     raise FileNotFoundError(
-        "Complete Thai SER audio not found. Checked:\n  "
+        "Thai SER parquet files not found. Checked:\n  "
         + "\n  ".join(checked)
         + f"\nSet ${_CFG['source_env_var']} to a directory holding "
-        f"{_CFG['label_file']} and the extracted recordings, or let "
-        "`prepare_source` download them from Hugging Face."
+        "`data/*.parquet` of the release, or let `prepare_source` download them "
+        "from Hugging Face."
     )
 
 
@@ -149,100 +175,74 @@ def resolve_data_root(recipe_root: Path) -> Path:
     return recipe_root / _CFG["data_path"]
 
 
-def _fetch(name: str, size: int, destination: Path) -> Path:
-    """Download a file of the Hugging Face release and check its size.
-
-    Args:
-        name: Path of the file in the repository.
-        size: Expected size in bytes.
-        destination: Directory to save into.
-
-    Returns:
-        Path: The downloaded file.
-
-    Raises:
-        urllib.error.URLError: If the download fails.
-        ValueError: If the downloaded size differs from ``size``.
-    """
-    path = destination / Path(name).name
-    part = path.with_suffix(path.suffix + ".part")
-    url = (
-        f"https://huggingface.co/datasets/{_CFG['hf_repo']}/resolve/"
-        f"{_CFG['hf_revision']}/{name}"
-    )
-    download_url(url, part, logger=logger)
-    if part.stat().st_size != size:
-        raise ValueError(f"{name} is {part.stat().st_size} bytes, expected {size}")
-    part.rename(path)
-    return path
-
-
-def _unpack_shard(shard: Path, destination: Path, labels: dict[str, Any]) -> None:
-    """Write the usable recordings of a parquet file and collect its labels.
-
-    Only the label columns and the ``audio_columns`` are read; each usable
-    recording has its audio under exactly one of them (``mic_con`` in the
-    studio, ``mic_zoom`` on Zoom).
-
-    Args:
-        shard: Parquet file of the release.
-        destination: Directory to write the FLAC files into.
-        labels: Collects ``file name -> label columns`` of every row.
-
-    Raises:
-        ValueError: If a usable recording has no audio.
-    """
-    import pyarrow.parquet as pq
-
-    audio_columns = [str(c) for c in _CFG["audio_columns"]]
-    parquet = pq.ParquetFile(shard)
-    label_columns = [c for c in parquet.schema_arrow.names if not c.startswith("mic_")]
-    for batch in parquet.iter_batches(
-        batch_size=32, columns=label_columns + audio_columns
-    ):
-        for row in batch.to_pylist():
-            audio = next(
-                (row[c]["bytes"] for c in audio_columns if row[c] and row[c]["bytes"]),
-                None,
-            )
-            for column in audio_columns:
-                del row[column]
-            name = row["audio_id"]
-            name = name if name.endswith(".flac") else f"{name}.flac"
-            labels[name] = row
-            if row["majority_emo"] not in _EMOTION_MAP:
-                continue
-            if audio is None:
-                raise ValueError(f"{name} has no audio in {shard.name}")
-            flac = destination / name
-            if not flac.is_file():
-                part = flac.with_suffix(".part")
-                part.write_bytes(audio)
-                part.replace(flac)
-
-
 def _download_source(destination: Path) -> None:
-    """Fetch the parquet files, then unpack the usable recordings and labels.
+    """Fetch the parquet files of the pinned revision, kept as published.
 
     Args:
-        destination: Directory to unpack into.
+        destination: Directory to store the files in (under ``data/``).
 
     Raises:
         urllib.error.URLError: If a download fails.
         ValueError: If a download has an unexpected size.
     """
-    destination.mkdir(parents=True, exist_ok=True)
-    labels: dict[str, Any] = {}
+    base = (
+        f"https://huggingface.co/datasets/{_CFG['hf_repo']}/resolve/"
+        f"{_CFG['hf_revision']}"
+    )
     for name, size in _CFG["shards"].items():
-        shard = _fetch(f"data/{name}", int(size), destination)
-        _unpack_shard(shard, destination, labels)
-        if _CFG.get("remove_shards", False):
-            shard.unlink(missing_ok=True)
-    label_path = destination / str(_CFG["label_file"])
-    part = label_path.with_suffix(label_path.suffix + ".part")
-    with part.open("w", encoding="utf-8") as fh:
-        json.dump(labels, fh, ensure_ascii=False)
-    part.replace(label_path)
+        path = destination / "data" / name
+        if path.is_file():
+            continue
+        path.parent.mkdir(parents=True, exist_ok=True)
+        part = path.with_suffix(path.suffix + ".part")
+        download_url(f"{base}/data/{name}", part, logger=logger)
+        if part.stat().st_size != int(size):
+            raise ValueError(f"{name} is {part.stat().st_size} bytes, expected {size}")
+        part.rename(path)
+
+
+def iter_audio(source_root: Path, names: set[str]) -> Iterator[list[tuple[str, bytes]]]:
+    """Yield the FLAC bytes of the recordings in ``names``, batch by batch.
+
+    Each usable recording has its audio under exactly one of the
+    ``audio_columns`` (``mic_con`` in the studio, ``mic_zoom`` on Zoom).
+
+    Args:
+        source_root: Directory from :func:`resolve_source_root`.
+        names: File names (``<recording>.flac``) to read.
+
+    Yields:
+        list[tuple[str, bytes]]: File name and FLAC bytes, in release order.
+
+    Raises:
+        ValueError: If a wanted recording has no audio.
+    """
+    import pyarrow.parquet as pq
+
+    audio_columns = [str(c) for c in _CFG["audio_columns"]]
+    for shard in _shard_paths():
+        parquet = pq.ParquetFile(source_root / shard)
+        for batch in parquet.iter_batches(
+            batch_size=32, columns=["audio_id"] + audio_columns
+        ):
+            items = []
+            for row in batch.to_pylist():
+                name = _flac_name(row["audio_id"])
+                if name not in names:
+                    continue
+                audio = next(
+                    (
+                        row[c]["bytes"]
+                        for c in audio_columns
+                        if row[c] and row[c]["bytes"]
+                    ),
+                    None,
+                )
+                if audio is None:
+                    raise ValueError(f"{name} has no audio in {shard}")
+                items.append((name, audio))
+            if items:
+                yield items
 
 
 def _drop_duplicates(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -265,37 +265,24 @@ def _drop_duplicates(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def read_entries(source_root: Path) -> list[dict[str, Any]]:
-    """Collect the usable recordings, taking labels from the label file.
+    """Collect the usable recordings with their labels.
 
     Args:
-        source_root: Corpus root holding the label file and the recordings.
+        source_root: Directory holding the parquet files.
 
     Returns:
-        list[dict[str, Any]]: Keys ``utt_id``, ``source``, ``speaker``,
+        list[dict[str, Any]]: Keys ``utt_id``, ``name``, ``speaker``,
         ``label``, ``assigned``, ``agreement`` and ``n_annotators``.
 
     Raises:
-        ValueError: If the label file does not keep ``expected_files``
+        ValueError: If the release does not keep ``expected_files``
             recordings or a recording name occurs twice.
-        FileNotFoundError: If a usable recording is missing.
     """
-    labels = load_labels(source_root / str(_CFG["label_file"]))
-    sources: dict[str, Path] = {}
-    for flac in sorted(source_root.rglob("*.flac")):
-        if flac.name not in labels:
-            continue
-        if flac.name in sources:
-            raise ValueError(f"Duplicate recording: {flac} and {sources[flac.name]}")
-        sources[flac.name] = flac
-    missing = labels.keys() - sources.keys()
-    if missing:
-        raise FileNotFoundError(
-            f"{len(missing)} recordings missing, e.g. {min(missing)}"
-        )
+    labels = load_labels(read_label_columns(source_root))
     entries = [
         {
             "utt_id": f"thaiser-{Path(name).stem}",
-            "source": str(sources[name]),
+            "name": name,
             **labels[name],
         }
         for name in sorted(labels)
@@ -356,10 +343,10 @@ def assign_splits(entries: list[dict[str, Any]]) -> dict[str, str]:
 class ThaiSERBuilder(DatasetBuilder):
     """Prepare Thai SER for the classification recipe.
 
-    The release holds 44.1 kHz FLAC; `build()` converts the recordings kept by
-    :func:`load_labels` to 16 kHz mono WAV with ffmpeg and writes one manifest
-    per split, drawn as a label-stratified random split (see
-    :func:`assign_splits`).
+    The release holds 44.1 kHz FLAC inside parquet files; `build()` reads the
+    recordings kept by :func:`load_labels` straight from them, converts them to
+    16 kHz mono WAV with ffmpeg and writes one manifest per split, drawn as a
+    label-stratified random split (see :func:`assign_splits`).
     """
 
     def is_source_prepared(
@@ -368,7 +355,7 @@ class ThaiSERBuilder(DatasetBuilder):
         source_dir: str | Path | None = None,
         **_kwargs,
     ) -> bool:
-        """Check whether the Thai SER labels and recordings are reachable."""
+        """Check whether every parquet file of the release is reachable."""
         try:
             resolve_source_root(Path(recipe_dir).resolve(), source_dir)
         except FileNotFoundError:
@@ -381,7 +368,10 @@ class ThaiSERBuilder(DatasetBuilder):
         source_dir: str | Path | None = None,
         **_kwargs,
     ) -> None:
-        """Download and unpack the corpus unless it is already available.
+        """Download the parquet files unless they are already available.
+
+        The files are kept as published; `build()` reads the labels and the
+        recordings from them.
 
         Args:
             recipe_dir: Recipe directory, used to resolve relative locations.
@@ -389,7 +379,7 @@ class ThaiSERBuilder(DatasetBuilder):
                 variable and the recipe-local download directory.
 
         Raises:
-            FileNotFoundError: If the tree is still incomplete afterwards.
+            FileNotFoundError: If a file is still missing afterwards.
         """
         recipe_root = Path(recipe_dir).resolve()
         if self.is_source_prepared(recipe_dir, source_dir):
@@ -450,34 +440,39 @@ class ThaiSERBuilder(DatasetBuilder):
             split: [] for split in _CFG["manifest_paths"]
         }
 
-        def convert(entry: dict[str, Any]) -> Path:
-            wav = wav_dir / f"{entry['utt_id']}.wav"
-            if not wav.is_file():
-                part = wav.with_suffix(wav.suffix + ".part")
-                subprocess.run(
-                    [
-                        ffmpeg,
-                        "-i",
-                        entry["source"],
-                        "-ac",
-                        "1",
-                        "-ar",
-                        sampling_rate,
-                        "-f",
-                        "wav",
-                        "-y",
-                        "-hide_banner",
-                        "-loglevel",
-                        "error",
-                        str(part),
-                    ],
-                    check=True,
-                )
-                part.replace(wav)
-            return wav
+        def convert(item: tuple[Path, bytes]) -> None:
+            wav, audio = item
+            part = wav.with_suffix(wav.suffix + ".part")
+            subprocess.run(
+                [
+                    ffmpeg,
+                    "-i",
+                    "pipe:0",
+                    "-ac",
+                    "1",
+                    "-ar",
+                    sampling_rate,
+                    "-f",
+                    "wav",
+                    "-y",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    str(part),
+                ],
+                input=audio,
+                check=True,
+            )
+            part.replace(wav)
 
-        with ThreadPoolExecutor(max_workers=int(_CFG["num_workers"])) as pool:
-            wavs = list(pool.map(convert, entries))
+        wavs = [wav_dir / f"{entry['utt_id']}.wav" for entry in entries]
+        pending = {
+            entry["name"]: wav for entry, wav in zip(entries, wavs) if not wav.is_file()
+        }
+        if pending:
+            with ThreadPoolExecutor(max_workers=int(_CFG["num_workers"])) as pool:
+                for items in iter_audio(source_root, set(pending)):
+                    list(pool.map(convert, [(pending[n], audio) for n, audio in items]))
         min_agreement = float(_CFG["min_agreement"])
         for entry, wav in zip(entries, wavs):
             if entry["agreement"] >= min_agreement:

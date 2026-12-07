@@ -14,16 +14,18 @@ EmoDB is small, so this recipe exists to check the system runs end to end; the
 results that matter come from MSP-Podcast and the multi-corpus setting.
 
 [EmoDB 2.0](https://doi.org/10.5281/zenodo.17651657) is already distributed as
-16 kHz mono WAV, so nothing is converted: `create_dataset` only writes one
-manifest per split. The labels come from the corpus metadata, which ships as
-plain CSV in [audformat](https://audeering.github.io/audformat/), so `audb` is
-not a dependency.
+16 kHz mono WAV, so nothing is converted: `create_dataset` copies the
+recordings unchanged out of the published archive (`emodb_2.0.zip`, kept as
+downloaded and not extracted) and writes one manifest per split. The labels
+come from the corpus metadata, which ships as plain CSV in
+[audformat](https://audeering.github.io/audformat/), so `audb` is not a
+dependency.
 
 Two environment variables control where the data lives. Both are optional and
 default to `download/` and `data/` under the recipe.
 
-- `EMODB` — an existing corpus tree, or where to download it to
-- `EMODB_OUTPUT` — where the manifests are written
+- `EMODB` — the directory holding `emodb_2.0.zip`, or where to download it to
+- `EMODB_OUTPUT` — where the copied audio and manifests are written
 
 ## The data
 
@@ -99,7 +101,7 @@ EmoDB paper, [Burkhardt et al., Interspeech 2005](https://www.isca-archive.org/i
 ## Quick start
 
 ```bash
-# 1) Write the manifests
+# 1) Copy the audio and write the manifests
 python run.py --stages create_dataset remove_long_short prepare_labels \
     --training_config conf/training.yaml
 

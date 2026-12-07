@@ -32,7 +32,7 @@ asked to portray; the per-listener ratings are not in the archive. `dataset/conf
 Two environment variables control where the data lives. Both are optional and
 default to `download/` and `data/` under the recipe.
 
-- `USC_EMO_MRI` — the directory holding the extracted speaker directories (`USC-EMO-MRI/f1` ... `m5`), or where to download them to
+- `USC_EMO_MRI` — the directory holding `USC-EMO-MRI.zip` (kept as downloaded and not extracted), or where to download it to
 - `USC_EMO_MRI_OUTPUT` — where the converted audio and manifests are written
 
 ## The data
@@ -103,9 +103,11 @@ changing it, delete `wav/` and the manifests in `$USC_EMO_MRI_OUTPUT` before run
 ## Download
 
 `prepare_source` downloads `USC-EMO-MRI.zip` (1.49 GB, md5-checked) from
-[Zenodo](https://zenodo.org/records/19325044) and extracts the AVI and label files
-(2.1 GB). The download time was not measured; extracting took 13 seconds. With the
-archive extracted, `create_dataset` (cutting, resampling and the reverberation reduction
+[Zenodo](https://zenodo.org/records/19325044) and keeps it as downloaded;
+`create_dataset` reads the AVI and label files straight from the zip, without
+extracting it (each AVI is written to a temporary file while its utterances are
+cut). The download time was not measured. When the recipe still extracted the
+archive (2.1 GB, 13 seconds), `create_dataset` (cutting, resampling and the reverberation reduction
 on one GPU) took 8 minutes 28 seconds, `remove_long_short` 14 seconds and
 `collect_stats` 19 seconds.
 

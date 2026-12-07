@@ -81,15 +81,16 @@ Momshad, Raisa Tahasen and Tasnia Hossain as authors; cite the figshare record.
 Two environment variables control where the data lives. Both are optional and
 default to `download/` and `data/` under the recipe.
 
-- `BRYTSERC` — the directory holding the extracted wav files, or where to download them to
+- `BRYTSERC` — the directory holding `BRYTSERC.zip` (kept as downloaded, not extracted), or where to download it to
 - `BRYTSERC_OUTPUT` — where the converted audio and manifests are written
 
 ## Download
 
-`prepare_source` downloads `BRYTSERC.zip`, checks its MD5 and extracts the wav
-files. Measured on one run: about 10 minutes to download (curl) and 8 seconds to
-extract. `create_dataset`, `remove_long_short` and `prepare_labels` together took
-about 5 minutes (the conversion took 280 seconds).
+`prepare_source` downloads `BRYTSERC.zip`, checks its MD5 and keeps it as it is;
+`create_dataset` reads the wav files straight from the zip. Measured on one run,
+when the recipe still extracted the archive: about 10 minutes to download (curl).
+`create_dataset`, `remove_long_short` and `prepare_labels` together took about
+5 minutes (the conversion took 280 seconds).
 
 ## Splits
 

@@ -1,18 +1,21 @@
 builder:
   # Source layout ---------------------------------------------------------
+  # The downloaded zip is kept as it is and read without extracting it. Its
+  # recordings are
   # `Mexican Emotional Speech Database (MESD)/<Emotion>_<voice>_<word corpus>_<word>.wav`.
   # The release also holds `MESD Speaker-embedded naturalness-reduced female
   # voices/Level{1,2}/`, edited copies named `<Emotion>_F_B_L<level>_<word>.wav`;
-  # those are skipped (see `read_entries`).
+  # those are skipped (see `read_entries`). Point `MESD` at the directory
+  # holding `archive_name`, or let the recipe download it into
+  # `<recipe_dir>/download`.
   source_env_var: MESD
   dataset_path: download
 
   # Download --------------------------------------------------------------
   # Mendeley Data cy34mh68j9, version 5, CC BY 4.0. The endpoint returns the
-  # whole version as one zip.
+  # whole version as one zip; no checksum is published for it.
   download_url: https://data.mendeley.com/public-api/zip/cy34mh68j9/download/5
   archive_name: cy34mh68j9-5.zip
-  remove_archive: true
 
   # Labels ----------------------------------------------------------------
   # The file name's emotion word to manifest label.

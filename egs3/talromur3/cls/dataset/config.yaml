@@ -3,18 +3,21 @@ builder:
   # `recordings/<speaker>/<style>/<speaker>_<style>_<NNN>.flac` plus one
   # `recordings/<speaker>/index.tsv` per speaker (file, speaker, style,
   # intensity, text). The style is the emotion the speaker was asked to read in.
+  # The published zip is kept as it is and read without extracting it. Point
+  # `TALROMUR3` at the directory holding `archive_name`, or let the recipe
+  # download it into `<recipe_dir>/download`.
   source_env_var: TALROMUR3
   dataset_path: download
   recordings_subdir: recordings
 
   # Download --------------------------------------------------------------
-  # CLARIN-IS item 20.500.12537/387 (v1.0), CC BY 4.0, no login. The item
-  # publishes no checksum, so the archive is only checked with `zipfile.testzip`.
+  # CLARIN-IS item 20.500.12537/387 (v1.0), CC BY 4.0, no login. `archive_md5`
+  # is the MD5 the item page lists for `recordings.zip`.
   archive_url: https://repository.clarin.is/repository/xmlui/bitstream/handle/20.500.12537/387/recordings.zip?sequence=6&isAllowed=y
   archive_name: recordings.zip
-  # Fewer files means an interrupted extraction.
+  archive_md5: 203b01193333cfe2099fd5162b129319
+  # Fewer flac files means a damaged download.
   expected_files: 21516
-  remove_archive: true
 
   # Labels ----------------------------------------------------------------
   # Style directory (`suprised` is a spelling error in one speaker's

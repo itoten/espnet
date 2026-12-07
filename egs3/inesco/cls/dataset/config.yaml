@@ -1,19 +1,25 @@
 builder:
   # Source layout ---------------------------------------------------------
-  # `audio/<speaker>_<emotion><sentence>.wav`, e.g. `audio/mdpa_a250.wav`:
-  # speaker mdpa/mbaz (male) or fyat/fcim (female), emotion letter, sentence
-  # number 001-600.
+  # The dataset's zip is kept as published and read without extracting it.
+  # Its recordings are named `<speaker>_<emotion><sentence>.wav`, e.g.
+  # `mdpa_a250.wav`: speaker mdpa/mbaz (male) or fyat/fcim (female), emotion
+  # letter, sentence number 001-600; they are found by name wherever they sit in
+  # the zip. Point `INESCO` at the directory holding `archive_name`, or let the
+  # recipe download it into `<recipe_dir>/download`.
   source_env_var: INESCO
   dataset_path: download
-  recordings_dir: audio
 
   # Download --------------------------------------------------------------
   # Mendeley Data dataset hzrznx3xs5 (CC BY 4.0), the authors' own upload.
-  # The listing gives each file's size and SHA-256, which are checked. The files
-  # are fetched as the dataset's zip ("Download all" on the dataset page).
+  # The listing gives each file's size and SHA-256, which are checked against
+  # the recordings in the zip when it is downloaded. The files are fetched as
+  # the dataset's zip ("Download all" on the dataset page), saved under the
+  # name Mendeley gives it.
   dataset_url: https://data.mendeley.com/public-api/datasets/hzrznx3xs5
   user_agent: Mozilla/5.0
   archive_url: https://data.mendeley.com/public-api/zip/hzrznx3xs5/download/1
+  archive_name: hzrznx3xs5-1.zip
+  # Fewer recordings means a damaged download.
   expected_files: 2399
 
   # Labels ----------------------------------------------------------------

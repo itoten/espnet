@@ -21,7 +21,7 @@ original article as a PDF, which this recipe does not use.
 Two environment variables control where the data lives. Both are optional and
 default to `download/` and `data/` under the recipe.
 
-- `MAV` — the directory holding `Sounds.csv` and the extracted `Sounds/` directory, or where to download them to
+- `MAV` — the directory holding `Sounds.csv` and `Sounds.zip` (kept as downloaded, not extracted), or where to download them to
 - `MAV_OUTPUT` — where the converted audio and manifests are written
 
 ## The data
@@ -69,8 +69,8 @@ How these were counted: the `Emotion` column of the tab-separated `Sounds.csv` (
 ## Download
 
 `prepare_source` downloads `Sounds.zip` (7.6 MB) and `Sounds.csv` from
-[Zenodo](https://zenodo.org/records/17036776), checks both md5 sums and extracts the
-wav files. Measured on one run: about 28 seconds to download; `create_dataset`,
+[Zenodo](https://zenodo.org/records/17036776), checks both md5 sums and keeps them
+as they are; `create_dataset` reads the wav files straight from the zip. Measured on one run: about 28 seconds to download; `create_dataset`,
 `remove_long_short` and `prepare_labels` together took about 28 seconds.
 
 ## Splits

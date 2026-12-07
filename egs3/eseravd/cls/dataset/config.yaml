@@ -2,7 +2,10 @@ builder:
   # Source layout ---------------------------------------------------------
   # The Kaggle zip holds three releases. Only `E-SERAVD 1.2` is used: its
   # `.../02_Audio-Only/<NN_Emotion>/<film>/NN-NN-<film>-T-<clip>.wav` has 3,000
-  # clips, 500 per emotion.
+  # clips, 500 per emotion. The zip is kept as it is and only the .wav members
+  # below `release_dir` are read, without extracting. Point `ESERAVD` at the
+  # directory holding `archive_name`, or let the recipe download it into
+  # `<recipe_dir>/download`.
   source_env_var: ESERAVD
   dataset_path: download
   release_dir: E-SERAVD 1.2
@@ -12,13 +15,13 @@ builder:
   # Kaggle CLI, which needs an API token (~/.kaggle/access_token or
   # $KAGGLE_API_TOKEN), as jlcorpus/cls does. The zip is 6.4 GB because it
   # also holds the mp4 video and two older releases; only the .wav files of
-  # `release_dir` are extracted (`extract_prefix`, `extract_suffix`).
+  # `release_dir` are read. The CLI names the zip `archive_name`; a zip fetched
+  # by hand from the web page also works once renamed to it. Kaggle publishes
+  # no checksum.
   kaggle_url: https://www.kaggle.com/datasets/ahmadnafibudianto/e-seravd-speech-emotion-recognition-av-dataset
   kaggle_dataset: ahmadnafibudianto/e-seravd-speech-emotion-recognition-av-dataset
-  remove_archive: true
-  extract_prefix: "E-SERAVD 1.2/"
-  extract_suffix: .wav
-  # Fewer files means an incomplete extraction.
+  archive_name: e-seravd-speech-emotion-recognition-av-dataset.zip
+  # Fewer files means a damaged download.
   expected_files: 3000
 
   # Labels ----------------------------------------------------------------
