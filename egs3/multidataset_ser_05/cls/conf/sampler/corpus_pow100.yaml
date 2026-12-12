@@ -1,0 +1,20 @@
+# No corpus up-sampling: `catpow_numel` with β = 1 gives every corpus its own
+# share of the training audio, so an epoch is the training set itself, each
+# utterance once, grouped into length-sorted batches. Unlike `numel`, it keeps
+# `max_batch_size`, which the Whisper frontends need. Needs
+# `${data_dir}/corpus2utt` (see `corpus_pow050.yaml`).
+dataloader:
+  train:
+    iter_factory:
+      batches:
+        type: catpow_numel
+        upsampling_factor: 1.0
+        dataset_scaling_factor: 1.0
+        category2utt_file: ${data_dir}/corpus2utt
+        min_batch_size: 1
+  # The template's validation batches take the training type: keep `numel`.
+  valid:
+    iter_factory:
+      batches:
+        type: numel
+# Set MULTIDATASET_SER_05_MAX_STEPS from `local/count_updates.py --beta 1.0`.
