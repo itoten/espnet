@@ -1,0 +1,22 @@
+# emotion2vec base (emotion2vec/emotion2vec_base), the self-supervised model
+# without emotion fine-tuning, loaded through FunASR and fine-tuned whole, its
+# convolutional feature encoder included. Otherwise the same as
+# emotion2vec_plus_large_ft.yaml: the head reads a learned weighted sum
+# (ESPnet's Featureizer) of the input to the blocks and the output of each
+# block, and each waveform is standardised on its own (ESPnet's UtteranceMVN),
+# as in the model's pre-training.
+_target_: espnet3.systems.cls.src.frontend.Emotion2vecFrontend
+model_tag: emotion2vec/emotion2vec_base
+hub: hf
+normalize:
+  _target_: espnet2.layers.utterance_mvn.UtteranceMVN
+  norm_means: true
+  norm_vars: true
+  eps: 3.0e-4
+multilayer_feature: true
+freeze_encoder: false
+# PyTorch's scaled_dot_product_attention in place of FunASR's explicit
+# attention (same result; the attention matrices are not kept for the
+# backward pass), and each block compiled.
+sdpa: true
+compile_blocks: true
