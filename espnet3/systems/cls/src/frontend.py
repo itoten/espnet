@@ -722,6 +722,12 @@ class Emotion2vecFrontend(AbsFrontend):
             Not allowed with ``freeze_encoder``, where the encoder runs in
             evaluation mode.
         mask_time_length: Length of each time mask, in frames (20 ms).
+        layerdrop: ``None`` keeps the released model's LayerDrop, which must
+            be 0 (emotion2vec+): the blocks are run here one by one, without
+            LayerDrop. ``0.0`` turns LayerDrop off, in the blocks and in the
+            feature extractor's context encoder (``prenet_layerdrop``), like
+            ``layerdrop: 0.0`` of the HuBERT and WavLM frontends; the
+            self-supervised emotion2vec base was released with 0.05 in both.
 
     Examples:
         .. code-block:: yaml
@@ -742,6 +748,7 @@ class Emotion2vecFrontend(AbsFrontend):
         compile_blocks: bool = False,
         mask_time_prob: float = 0.0,
         mask_time_length: int = 10,
+        layerdrop: Optional[float] = None,
     ) -> None:
         """Load the released model through FunASR and keep its encoder."""
         super().__init__()
@@ -775,8 +782,18 @@ class Emotion2vecFrontend(AbsFrontend):
         random.setstate(states[0])
         np.random.set_state(states[1])
         torch.set_num_threads(states[2])
+        if layerdrop is not None:
+            if layerdrop != 0:
+                raise ValueError(f"layerdrop can only be turned off (0.0), got {layerdrop}")
+            model.cfg["layerdrop"] = 0.0
+            context = model.modality_encoders["AUDIO"].context_encoder
+            if context is not None:
+                context.layerdrop = 0.0
+            model.modality_encoders["AUDIO"].modality_cfg.prenet_layerdrop = 0.0
         if model.cfg.get("layerdrop", 0) != 0:
-            raise ValueError("Emotion2vecFrontend expects layerdrop 0.")
+            raise ValueError(
+                "Emotion2vecFrontend expects layerdrop 0: give layerdrop: 0.0 to turn it off."
+            )
         self.encoder = model
         self.normalize = normalize
         self.freeze_encoder = bool(freeze_encoder)

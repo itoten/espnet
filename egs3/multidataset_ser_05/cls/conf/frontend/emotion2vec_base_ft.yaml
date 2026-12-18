@@ -20,3 +20,6 @@ freeze_encoder: false
 # backward pass), and each block compiled.
 sdpa: true
 compile_blocks: true
+# The released base model has LayerDrop 0.05 (blocks and context encoder);
+# turn it off, as the HuBERT and WavLM frontends do (layerdrop: 0.0).
+layerdrop: 0.0

@@ -1207,3 +1207,48 @@ def test_whisper_normalize_layers_normalises_each_state_before_the_sum():
 def test_whisper_normalize_layers_needs_the_weighted_sum():
     with pytest.raises(ValueError, match="multilayer_feature"):
         WhisperFrontend(_tiny_whisper(), WhisperFeatureExtractor(), normalize_layers=True)
+
+
+def _tiny_emotion2vec_with_layerdrop(monkeypatch, value):
+    """Make Emotion2vecFrontend build the tiny model with LayerDrop ``value``."""
+    import copy
+
+    funasr = pytest.importorskip("funasr")
+    from funasr.models.emotion2vec.model import Emotion2vec
+
+    conf = copy.deepcopy(_E2V_MODEL_CONF)
+    conf["layerdrop"] = value
+    conf["modalities"]["audio"]["prenet_layerdrop"] = value
+
+    class FakeAutoModel:
+        def __init__(self, **kwargs):
+            torch.manual_seed(0)
+            self.model = Emotion2vec(model_conf=conf)
+
+    monkeypatch.setattr(funasr, "AutoModel", FakeAutoModel)
+    from espnet3.systems.cls.src.frontend import Emotion2vecFrontend
+
+    return Emotion2vecFrontend
+
+
+def test_emotion2vec_released_layerdrop_is_refused_by_default(monkeypatch):
+    frontend_cls = _tiny_emotion2vec_with_layerdrop(monkeypatch, 0.05)
+    with pytest.raises(ValueError, match="layerdrop"):
+        frontend_cls()
+
+
+def test_emotion2vec_layerdrop_off_turns_off_blocks_and_context_encoder(monkeypatch):
+    frontend_cls = _tiny_emotion2vec_with_layerdrop(monkeypatch, 0.05)
+    frontend = frontend_cls(layerdrop=0.0)
+    audio = frontend.encoder.modality_encoders["AUDIO"]
+    assert frontend.encoder.cfg.get("layerdrop") == 0.0
+    assert audio.context_encoder.layerdrop == 0.0
+    assert audio.modality_cfg.prenet_layerdrop == 0.0
+    frames, _ = frontend.train()(torch.randn(2, 4000), torch.tensor([4000, 3000]))
+    assert frames.dim() == 3
+
+
+def test_emotion2vec_layerdrop_other_than_zero_is_refused(monkeypatch):
+    frontend_cls = _tiny_emotion2vec_with_layerdrop(monkeypatch, 0.05)
+    with pytest.raises(ValueError, match="turned off"):
+        frontend_cls(layerdrop=0.1)
