@@ -211,7 +211,7 @@ builder:
   # with an intensity or valence qualifier); it is applied to training and
   # evaluation rows alike. The corpus recipes already write normalised names,
   # except those below: RASA's `anger`, EmoGator's two surprises, LEGOv2's two
-  # degrees of anger and EARS's `sadness`. Labels that stage 1 maps outside the seven
+  # degrees of anger, EARS's `sadness` and VESUS's `fearful`. Labels that stage 1 maps outside the seven
   # classes (e.g. `excited` to excitement) are left out either way.
   label_map:
     anger: angry
@@ -220,6 +220,7 @@ builder:
     surprise_positive: surprise
     slightly_angry: angry
     very_angry: angry
+    fearful: fear
   # The classes the model learns, and the only labels used anywhere: a row
   # with any other label is left out of training, validation and every
   # evaluation set alike (the build log counts them per corpus and label).
