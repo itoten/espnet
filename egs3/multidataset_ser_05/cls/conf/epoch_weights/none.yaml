@@ -1,0 +1,4 @@
+# Keep no per-epoch weights (the default): only the top-K checkpoints of
+# `best_model_criterion` and their average. Each file of this directory is one
+# setting of `MULTIDATASET_SER_05_EPOCH_WEIGHTS`.
+{}

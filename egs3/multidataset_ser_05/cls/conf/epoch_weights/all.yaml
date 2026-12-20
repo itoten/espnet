@@ -1,0 +1,25 @@
+# Keep the weights of every epoch in `exp/<exp_tag>/epoch_weights/`
+# (`epochNN.ckpt`, weights only, one file per training epoch), to average or
+# evaluate any set of epochs after training. The top-K checkpoints and their
+# average are written as usual. One file is about the size of the model in
+# fp32 (HuBERT/WavLM Large 1.2 GB, emotion2vec base 0.36 GB, Whisper-large-v3
+# with LoRA 2.4 GB), so 40 epochs of HuBERT take about 48 GB.
+# The callback list replaces the one of `conf/training.yaml`: keep its
+# loggers here.
+trainer:
+  callbacks:
+    - _target_: espnet3.components.callbacks.grad_norm.GradNormLogger
+    - _target_: espnet3.components.callbacks.layer_weights.LayerWeightLogger
+    - _target_: lightning.pytorch.callbacks.ModelCheckpoint
+      dirpath: exp/${exp_tag}/epoch_weights
+      filename: "epoch{epoch:02d}"
+      auto_insert_metric_name: false
+      # Every validation is kept (`save_top_k: -1`). The monitor only keeps
+      # this callback's state apart from the other ModelCheckpoints (Lightning
+      # needs a distinct state key); nothing is chosen by it.
+      monitor: valid/loss
+      mode: min
+      save_top_k: -1
+      save_on_train_epoch_end: false
+      save_weights_only: true
+      enable_version_counter: false

@@ -36,6 +36,10 @@ defaults:
   # beta 0.5, by default; `numel` gives the plain length-sorted batches of
   # `conf/training.yaml`).
   - sampler/${oc.env:MULTIDATASET_SER_05_SAMPLER,corpus_pow050}
+  # Per-epoch weights: `conf/epoch_weights/<name>.yaml`, chosen by
+  # MULTIDATASET_SER_05_EPOCH_WEIGHTS (`none` by default; `all` keeps every
+  # epoch's weights).
+  - epoch_weights/${oc.env:MULTIDATASET_SER_05_EPOCH_WEIGHTS,none}
   - _self_
 
 # Set MULTIDATASET_SER_05_EXP_TAG to write a run to another directory under
