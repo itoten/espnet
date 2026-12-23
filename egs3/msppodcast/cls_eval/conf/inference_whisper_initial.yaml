@@ -1,0 +1,8 @@
+# The Initial Whisper-large-v3 model; see `inference_whisper_lora.yaml`. Its
+# weights are expected in `exp/models/whisper_initial/` (see README.md).
+defaults:
+  - inference_whisper_lora
+  - _self_
+
+model:
+  model_file: ${recipe_dir}/exp/models/whisper_initial/valid.acc.ave_5best.pth

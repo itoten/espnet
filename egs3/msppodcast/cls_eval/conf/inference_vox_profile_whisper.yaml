@@ -1,0 +1,35 @@
+##########################################################
+#       INFERENCE: VOX-PROFILE WHISPER-LARGE-V3          #
+##########################################################
+# The released Vox-Profile categorical-emotion model on Whisper-large-v3,
+# downloaded from the Hugging Face Hub at a fixed revision. Its nine output
+# labels are restricted to the seven classes: the probabilities of the labels
+# below are renormalised, and Contempt and Other are discarded.
+data_dir: ${oc.env:MSPPODCAST_EVAL_OUTPUT,./data}
+
+dataset:
+  test:
+    - name: test1
+      data_src_args:
+        split: test1
+    - name: test2
+      data_src_args:
+        split: test2
+
+batch_size: 16
+
+model:
+  _target_: espnet3.systems.cls.src.vox_profile_inference_model.VoxProfileEmotionInferenceModel
+  model_tag: tiantiaf/whisper-large-v3-msp-podcast-emotion
+  revision: b92dab65151206a603810ec8b72eb528b9dd983c
+  token_list: ${data_dir}/token_list
+  label_map:
+    Anger: angry
+    Disgust: disgust
+    Fear: fear
+    Happiness: happy
+    Neutral: neutral
+    Sadness: sad
+    Surprise: surprise
+
+input_key: speech

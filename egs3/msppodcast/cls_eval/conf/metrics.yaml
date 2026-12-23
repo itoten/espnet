@@ -1,0 +1,41 @@
+##########################################################
+#                 METRIC SCORING SETTING                 #
+##########################################################
+# WA, UA, macro-F1 and mean average precision, as in
+# `egs3/multidataset_ser_05/cls/conf/metrics.yaml`. Test sets are discovered
+# from the subdirectories of `inference_dir`, which `run.py` copies from the
+# inference config. The test sets keep only the seven classes the models
+# have (`dataset/config.yaml`), so no reference is unknown. UA and macro-F1
+# average over the classes present in each set's reference labels.
+data_dir: ${oc.env:MSPPODCAST_EVAL_OUTPUT,./data}
+
+metrics:
+  - metric:
+      _target_: espnet3.systems.esp2_cls.metrics.wa.WA
+    inputs:
+      ref: dataset:label   # the test set's own label
+      hyp: hyp   # `<test_name>/hyp.scp`
+
+  - metric:
+      _target_: espnet3.systems.esp2_cls.metrics.ua.UA
+      token_list: ${data_dir}/token_list
+      unknown_reference: score
+    inputs:
+      ref: dataset:label   # the test set's own label
+      hyp: hyp   # `<test_name>/hyp.scp`
+
+  - metric:
+      _target_: espnet3.systems.esp2_cls.metrics.macro_f1.MacroF1
+      token_list: ${data_dir}/token_list
+      unknown_reference: score
+    inputs:
+      ref: dataset:label   # the test set's own label
+      hyp: hyp   # `<test_name>/hyp.scp`
+
+  - metric:
+      _target_: espnet3.systems.esp2_cls.metrics.mean_ap.MAP
+      token_list: ${data_dir}/token_list
+      unknown_reference: score
+    inputs:
+      ref: dataset:label   # the test set's own label
+      score: score

@@ -1,0 +1,56 @@
+builder:
+  # Source layout (as in `egs3/msppodcast/cls`) --------------------------
+  # The corpus is released under a licence agreement; this recipe never
+  # downloads it. Point $MSPPODCAST at the directory holding `Audios/` and
+  # `Labels/`.
+  source_env_var: MSPPODCAST
+  audio_subdir: Audios
+  labels_csv: Labels/Labels/labels_consensus.csv
+  request_url: https://www.lab-msp.com/MSP/MSP-Podcast.html
+
+  # Labels --------------------------------------------------------------
+  # The models scored here predict seven classes. The consensus codes map
+  # onto them as below (codes as in Naini et al., Interspeech 2025, Fig. 1).
+  # `C` (contempt) is not one of the seven, `O` is "other" and `X` means the
+  # annotators did not agree; rows with these codes are not scored.
+  emotion_codes:
+    A: angry
+    D: disgust
+    F: fear
+    H: happy
+    N: neutral
+    S: sad
+    U: surprise
+  drop_codes:
+    - C
+    - O
+    - X
+
+  # The release ships one labelled recording without audio (Release 2.0).
+  max_missing_audio: 1
+
+  # Splits ----------------------------------------------------------------
+  # Only the two public test partitions are prepared. Test3's labels are not
+  # public.
+  split_map:
+    test1: Test1
+    test2: Test2
+
+  # The classes in the order of the models' output layer, then `<unk>`
+  # (written to `$MSPPODCAST_EVAL_OUTPUT/token_list`).
+  token_list:
+    - neutral
+    - happy
+    - angry
+    - sad
+    - surprise
+    - fear
+    - disgust
+    - "<unk>"
+
+  # Converted audio goes to `$MSPPODCAST_EVAL_OUTPUT/wav/<utt_id>.wav`.
+  wav_subdir: wav
+  sampling_rate: 16000
+  manifest_subdir: manifest
+  output_env_var: MSPPODCAST_EVAL_OUTPUT
+  data_path: data

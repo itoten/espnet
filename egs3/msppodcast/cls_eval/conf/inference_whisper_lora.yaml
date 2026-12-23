@@ -1,0 +1,96 @@
+##########################################################
+#        INFERENCE: WHISPER-LARGE-V3 WITH LORA           #
+##########################################################
+# The network of the Whisper-large-v3 models trained with
+# `egs3/multidataset_ser_05/cls` (frontend `whisper_large_v3_lora_wsn`, head
+# `pointwise_conv`, SpecAugment `specaug_whisper`), with the settings that
+# recipe scored its evaluation sets with: fp32, no torch.compile, the audio
+# of the next 512 utterances read ahead by 16 threads, at most 960,000
+# samples per forward pass. `inference_whisper_initial.yaml` and
+# `inference_whisper_final.yaml` choose the weights.
+data_dir: ${oc.env:MSPPODCAST_EVAL_OUTPUT,./data}
+
+dataset:
+  test:
+    - name: test1
+      data_src_args:
+        split: test1
+    - name: test2
+      data_src_args:
+        split: test2
+
+batch_size: 512
+
+runner:
+  _target_: espnet3.systems.cls.src.inference_runner.PrefetchInferenceRunner
+  read_workers: 16
+
+model:
+  _target_: espnet3.systems.cls.src.inference_model.ClsInferenceModel
+  network:
+    _target_: espnet3.systems.cls.src.model.ClsModel
+    frontend:
+      _target_: espnet3.systems.cls.src.frontend.WhisperFrontend
+      whisper:
+        _target_: transformers.WhisperModel.from_pretrained
+        pretrained_model_name_or_path: openai/whisper-large-v3
+        attn_implementation: sdpa
+        dtype: float32
+      feature_extractor:
+        _target_: transformers.WhisperFeatureExtractor.from_pretrained
+        pretrained_model_name_or_path: openai/whisper-large-v3
+      lora:
+        rank: 16
+        alpha: 1
+        layers:
+          - 17
+          - 18
+          - 19
+          - 20
+          - 21
+          - 22
+          - 23
+          - 24
+          - 25
+          - 26
+          - 27
+          - 28
+          - 29
+          - 30
+          - 31
+        modules:
+          - fc1
+          - fc2
+      multilayer_feature: true
+      # Not compiled: the evaluation sets of `multidataset_ser_05` were scored
+      # with TORCH_COMPILE_DISABLE=1, which turns `compile_layers` off.
+      compile_layers: false
+      normalize_layers: true
+      # Acts in training only; kept so that the frontend is built as in
+      # training.
+      specaug:
+        _target_: espnet2.asr.specaug.specaug.SpecAug
+        apply_time_warp: true
+        time_warp_window: 5
+        time_warp_mode: bicubic
+        apply_freq_mask: true
+        freq_mask_width_range:
+          - 0
+          - 40
+        num_freq_mask: 2
+        apply_time_mask: true
+        time_mask_width_ratio_range:
+          - 0.0
+          - 0.12
+        num_time_mask: 5
+    num_classes: 7
+    head_type: pointwise_conv
+    mfa_adapter_size: 128
+    head_size: 256
+    dropout: 0.1
+  model_file: ???
+  token_list: ${data_dir}/token_list
+  max_batch_samples: 960000
+  autocast: null
+
+input_key: speech

@@ -1,0 +1,26 @@
+##########################################################
+#                   EVALUATION-ONLY RECIPE               #
+##########################################################
+# This recipe trains nothing. It prepares MSP-Podcast Test1 and Test2 in the
+# seven classes (`create_dataset`) so that released models can be scored on
+# them (`infer`, `measure`); see README.md. The rest of the training settings
+# come from `egs3/TEMPLATE/cls/conf/training.yaml` and are not used.
+task:
+
+data_dir: ${oc.env:MSPPODCAST_EVAL_OUTPUT,./data}
+exp_tag: cls_eval
+
+create_dataset:
+  recipe_dir: ${recipe_dir}
+
+parallel:
+  env: local
+
+dataset:
+  test:
+    - name: test1
+      data_src_args:
+        split: test1
+    - name: test2
+      data_src_args:
+        split: test2
