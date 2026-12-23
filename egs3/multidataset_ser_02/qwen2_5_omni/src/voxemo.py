@@ -182,6 +182,12 @@ class VoxEmoClassifier:
             ``Qwen2_5OmniInference``.
         variants: Keys of ``PROMPT_BLOCKS`` to run; all five by default. The
             ensemble needs all five to be VoxEmo's.
+        joint: Send the prompts of every variant in one ``generate`` call
+            (``len(variants)`` prompts per utterance) instead of one call per
+            variant. Meant for a served generator
+            (``espnet3.systems.qwen2_5_omni.server.ChatServerInference``),
+            which then keeps more requests in flight; the answers are the
+            same.
         device: Torch device string, injected by the inference provider.
 
     Examples:
@@ -200,6 +206,7 @@ class VoxEmoClassifier:
         self,
         generator: Callable[..., Any],
         variants: Sequence[str] = tuple(PROMPT_BLOCKS),
+        joint: bool = False,
         device: str = "cpu",
     ) -> None:
         """Build the generator on ``device`` and check the prompt names."""
@@ -209,6 +216,7 @@ class VoxEmoClassifier:
                 f"Unknown VoxEmo prompts {unknown}; choose from {list(PROMPT_BLOCKS)}"
             )
         self.variants = list(variants)
+        self.joint = bool(joint)
         self.generator = generator(device=device)
 
     def __call__(self, speech: Any, label_set: Any) -> Any:
@@ -240,9 +248,27 @@ class VoxEmoClassifier:
             {"answers": {}, "predictions": {}, "labels": labels}
             for labels in label_lists
         ]
+        prompts = {
+            variant: [build_prompt(variant, labels) for labels in label_lists]
+            for variant in self.variants
+        }
+        if self.joint:
+            flat = self.generator.generate(
+                [clip for _ in self.variants for clip in speech],
+                [prompt for variant in self.variants for prompt in prompts[variant]],
+            )
+            n = len(speech)
+            answers_by_variant = {
+                variant: flat[i * n : (i + 1) * n]
+                for i, variant in enumerate(self.variants)
+            }
+        else:
+            answers_by_variant = {
+                variant: self.generator.generate(speech, prompts[variant])
+                for variant in self.variants
+            }
         for variant in self.variants:
-            prompts = [build_prompt(variant, labels) for labels in label_lists]
-            answers = self.generator.generate(speech, prompts)
+            answers = answers_by_variant[variant]
             for result, answer in zip(results, answers):
                 result["answers"][variant] = answer
                 result["predictions"][variant] = parse_final_label(

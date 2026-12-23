@@ -1,0 +1,13 @@
+# Qwen2.5-Omni-7B behind a vLLM server (`vllm serve Qwen/Qwen2.5-Omni-7B`),
+# started beforehand in its own environment; see README.md. The batch's
+# prompts go out as concurrent requests, which vLLM schedules together.
+_target_: espnet3.systems.qwen2_5_omni.server.ChatServerInference
+_partial_: true
+url: ${oc.env:MULTIDATASET_SER_05_LLM_URL,http://127.0.0.1:8000/v1}
+model_name: Qwen/Qwen2.5-Omni-7B
+max_new_tokens: 512
+# At least the server's --max-num-seqs, so that it stays full.
+concurrency: 512
+timeout: 1800
+# Wait this long for the server to finish loading before giving up.
+wait_seconds: 1800

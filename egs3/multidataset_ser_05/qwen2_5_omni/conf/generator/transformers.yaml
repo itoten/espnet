@@ -1,0 +1,9 @@
+# Qwen2.5-Omni-7B in this process with transformers, on the provider's GPU:
+# the reference the served model is checked against. Much slower: a padded
+# batch waits for its longest answer.
+_target_: espnet3.systems.qwen2_5_omni.inference.Qwen2_5OmniInference
+_partial_: true
+model_name: Qwen/Qwen2.5-Omni-7B
+dtype: bfloat16
+attn_implementation: sdpa
+max_new_tokens: 512

@@ -31,6 +31,8 @@ from egs3.multidataset_ser_02.qwen2_5_omni.src.voxemo import (
 # | test_ensemble_is_eq2                       | Failures vote 1/C each.       |
 # | test_classifier_runs_every_prompt          | One generate call per prompt, |
 # |                                            | batched; ensemble label.      |
+# | test_classifier_joint_sends_every_prompt_at_once | joint: one call, variant-  |
+# |                                            | major order, same results.    |
 # | test_classifier_single_item                | Unbatched call returns a dict.|
 # | test_classifier_rejects_unknown_prompt     | Typos fail early.             |
 # | test_build_output_fields                   | ref, hyp, hyp_<prompt>,       |
@@ -132,6 +134,23 @@ def test_classifier_runs_every_prompt():
     }
     np.testing.assert_allclose(first["distribution"], [1.5 / 5, 3.5 / 5])
     assert first["prediction"] == "sad"
+
+
+def test_classifier_joint_sends_every_prompt_at_once():
+    speech = [np.zeros(4), np.ones(4)]
+    label_sets = ["angry, sad"] * 2
+    separate = VoxEmoClassifier(generator=FakeGenerator)(speech, label_sets)
+    model = VoxEmoClassifier(generator=FakeGenerator, joint=True)
+
+    joint = model(speech=speech, label_set=label_sets)
+
+    assert [n for n, _ in model.generator.calls] == [10]
+    prompts = model.generator.calls[0][1]
+    assert "directly" in prompts[0] and "directly" in prompts[1]
+    assert "REASONING" in prompts[9]
+    for a, b in zip(joint, separate):
+        assert a["predictions"] == b["predictions"]
+        assert a["prediction"] == b["prediction"]
 
 
 def test_classifier_single_item():
