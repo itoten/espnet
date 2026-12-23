@@ -1,0 +1,35 @@
+##########################################################
+#         INFERENCE: VOX-PROFILE WAVLM LARGE             #
+##########################################################
+# The released Vox-Profile categorical-emotion model on WavLM Large,
+# downloaded from the Hugging Face Hub at a fixed revision. Its nine output
+# labels are restricted to the seven classes: the probabilities of the labels
+# below are renormalised, and Contempt and Other are discarded.
+data_dir: ${oc.env:MSPPODCAST_EVAL_OUTPUT,./data}
+
+dataset:
+  test:
+    - name: test1
+      data_src_args:
+        split: test1
+    - name: test2
+      data_src_args:
+        split: test2
+
+batch_size: 16
+
+model:
+  _target_: espnet3.systems.cls.src.vox_profile_wavlm_inference_model.VoxProfileWavLMEmotionInferenceModel
+  model_tag: tiantiaf/wavlm-large-categorical-emotion
+  revision: 621a2ceaaa2408e390e0fc9454e8c29490f689e2
+  token_list: ${data_dir}/token_list
+  label_map:
+    Anger: angry
+    Disgust: disgust
+    Fear: fear
+    Happiness: happy
+    Neutral: neutral
+    Sadness: sad
+    Surprise: surprise
+
+input_key: speech

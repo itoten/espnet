@@ -1,0 +1,67 @@
+##########################################################
+#        INFERENCE: WAVLM LARGE, FINE-TUNED              #
+##########################################################
+# The network of the WavLM Large models trained with
+# `egs3/multidataset_ser_05/cls` (frontend `wavlm_large_ft`, head
+# `pointwise_conv`, SpecAugment `specaug_builtin`), with the settings that
+# recipe scored its evaluation sets with: fp32, no torch.compile, the audio
+# of the next 512 utterances read ahead by 16 threads, at most 960,000
+# samples per forward pass. `inference_wavlm_initial.yaml` and
+# `inference_wavlm_final.yaml` choose the weights.
+data_dir: ${oc.env:MSPPODCAST_EVAL_OUTPUT,./data}
+
+dataset:
+  test:
+    - name: test1
+      data_src_args:
+        split: test1
+    - name: test2
+      data_src_args:
+        split: test2
+
+batch_size: 512
+
+runner:
+  _target_: espnet3.systems.cls.src.inference_runner.PrefetchInferenceRunner
+  read_workers: 16
+
+model:
+  _target_: espnet3.systems.cls.src.inference_model.ClsInferenceModel
+  network:
+    _target_: espnet3.systems.cls.src.model.ClsModel
+    frontend:
+      _target_: espnet3.systems.cls.src.frontend.Wav2Vec2Frontend
+      encoder:
+        _target_: transformers.AutoModel.from_pretrained
+        pretrained_model_name_or_path: microsoft/wavlm-large
+        dtype: float32
+        layerdrop: 0.0
+        # The time masking of `specaug_builtin` (training only). A positive
+        # `mask_time_prob` gives the encoder its learned mask embedding
+        # (`masked_spec_embed`), which the checkpoint holds.
+        mask_time_prob: 0.075
+        mask_time_length: 10
+      normalize:
+        _target_: espnet2.layers.utterance_mvn.UtteranceMVN
+        norm_means: true
+        norm_vars: true
+        eps: 3.0e-4
+      multilayer_feature: true
+      last_state_after_norm: true
+      freeze_subsampling: false
+      # Not compiled: the evaluation sets of `multidataset_ser_05` were scored
+      # with TORCH_COMPILE_DISABLE=1, which turns compilation off.
+      compile_layers: false
+      compile_feature_encoder: false
+      max_train_crop: 0.0
+    num_classes: 7
+    head_type: pointwise_conv
+    mfa_adapter_size: 128
+    head_size: 256
+    dropout: 0.1
+  model_file: ???
+  token_list: ${data_dir}/token_list
+  max_batch_samples: 960000
+  autocast: null
+
+input_key: speech
