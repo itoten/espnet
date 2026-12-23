@@ -68,9 +68,13 @@ downloaded from the Hugging Face Hub when the models are built.
 
 Run from `egs3/msppodcast/cls_eval` in an environment where this checkout is
 installed (`pip install -e "../../..[train,cls]"`) together with
-`loralib==0.1.2` and `ffmpeg`. One GPU is enough. With an environment made by
-ESPnet's `tools/` installer, `. ./path.sh` sets everything up; with any other
-environment, activate it and add the checkout to `PYTHONPATH` instead.
+`loralib==0.1.2` and `ffmpeg`, with Python 3.12 or 3.13. One GPU is enough. The
+predictions were checked to be the same with torch 2.13.0 and transformers
+5.22.2 (the versions the models were scored with) and with torch 2.14.1 and
+transformers 5.27.1, which a plain `pip install -e "../../..[train,cls]"`
+installed on 2026-12-23. With an environment made by ESPnet's `tools/`
+installer, `. ./path.sh` sets everything up; with any other environment,
+activate it and add the checkout to `PYTHONPATH` instead.
 
 ```bash
 . ./path.sh   # or: export PYTHONPATH=../../..:${PYTHONPATH:-}
