@@ -21,7 +21,7 @@
 #   MULTIDATASET_SER_05_LLM_MAX_UTTERANCES  keep at most this many utterances
 #                                           per test set, drawn with `seed`
 #                                           (default: all)
-#   MULTIDATASET_SER_05_LLM_BATCH_SIZE      utterances per batch (default 128;
+#   MULTIDATASET_SER_05_LLM_BATCH_SIZE      utterances per batch (default 256;
 #                                           use 8 with transformers)
 defaults:
   - test_sets/eval
@@ -30,7 +30,7 @@ defaults:
   - generator: ${oc.env:MULTIDATASET_SER_05_LLM_BACKEND,vllm}
   - _self_
 
-exp_tag: ${oc.env:MULTIDATASET_SER_05_LLM_EXP_TAG,voxemo_qwen2_5_omni_7b}
+exp_tag: ${oc.env:MULTIDATASET_SER_05_LLM_EXP_TAG,voxemo_direct_qwen2_5_omni_7b}
 only: ${oc.env:MULTIDATASET_SER_05_LLM_TEST_SETS,null}
 max_utterances: ${oc.decode:${oc.env:MULTIDATASET_SER_05_LLM_MAX_UTTERANCES,null}}
 seed: 0
@@ -38,23 +38,30 @@ seed: 0
 ##########################################################
 #                    MODEL AND OUTPUT                    #
 ##########################################################
-# The five VoxEmo prompts (Direct, +T, +A, +T+A, +T+A+R), answered greedily,
-# then the prompt ensemble. With the vLLM server the five prompts of a batch
-# go out together (`joint`), 5 x `batch_size` requests at a time; the
-# answers do not depend on it.
+# VoxEmo's Direct prompt only: the label set and an instruction to decide
+# the emotion directly from the audio, answered greedily with a single
+# `FINAL_LABEL` line. The model's label is `hyp_direct`, scored as
+# `*_direct`; an answer that cannot be parsed counts as wrong there. (`hyp`,
+# the ensemble of this one prompt, would turn such an answer into the first
+# label of the set instead.) Add `t`, `a`, `t_a` and `t_a_r` here and in
+# `conf/metrics.yaml` for VoxEmo's five prompts and their ensemble; with
+# the vLLM server they then go out together (`joint`).
 model:
   _target_: egs3.multidataset_ser_02.qwen2_5_omni.src.voxemo.VoxEmoClassifier
   variants:
     - direct
-    - t
-    - a
-    - t_a
-    - t_a_r
   joint: true
   generator: ${generator}
 
 input_key:
   - speech
   - label_set
-batch_size: ${oc.decode:${oc.env:MULTIDATASET_SER_05_LLM_BATCH_SIZE,128}}
+batch_size: ${oc.decode:${oc.env:MULTIDATASET_SER_05_LLM_BATCH_SIZE,256}}
 output_fn: egs3.multidataset_ser_02.qwen2_5_omni.src.inference.build_output
+
+# Reads the next batch's audio with threads while the model answers this one,
+# so that the server does not wait for the files (cls's runner; the records
+# that `output_fn` builds pass through unchanged).
+runner:
+  _target_: espnet3.systems.cls.src.inference_runner.PrefetchInferenceRunner
+  read_workers: 16

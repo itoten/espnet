@@ -11,12 +11,8 @@
 metrics:
   - metric:
       _target_: egs3.multidataset_ser_02.qwen2_5_omni.src.metrics.VoxEmoScores
-      variants: [direct, t, a, t_a, t_a_r]
+      variants: [direct]
     inputs:
       ref: ref               # `<test_name>/ref.scp`, written by infer
       hyp: hyp               # the prompt ensemble's label
       hyp_direct: hyp_direct
-      hyp_t: hyp_t
-      hyp_a: hyp_a
-      hyp_t_a: hyp_t_a
-      hyp_t_a_r: hyp_t_a_r
