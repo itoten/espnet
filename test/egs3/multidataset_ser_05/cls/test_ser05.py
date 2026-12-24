@@ -39,6 +39,8 @@ CLASSES = ["neutral", "happy", "angry", "sad", "surprise", "fear", "disgust"]
 # | test_build_joint_soft                      | Manifests, weights, corpus maps   |
 # | test_build_modes_and_hard_labels           | pseudo_only, labeled_only, hard   |
 # | test_build_rejects_bad_settings            | Mode, list, label, another dir    |
+# | test_build_takes_another_labeled_set       | MSP-style train/valid, contempt   |
+# | test_build_rejects_incomplete_labeled_set  | No valid.tsv                      |
 # | test_dataset_train_gives_label_prob        | Soft row and one-hot row          |
 # | test_dataset_candidates_reads_the_tar      | Unlabeled list                    |
 # | test_dataset_candidates_needs_a_list       | Clear error                       |
@@ -227,6 +229,41 @@ def test_build_rejects_bad_settings(tmp_path, monkeypatch):
     monkeypatch.setenv("MULTIDATASET_SER_05_LABEL", "hard")
     with pytest.raises(ValueError, match="another data setting"):
         builder.MultidatasetSer05Builder().build(recipe_dir=tmp_path)
+
+
+def test_build_takes_another_labeled_set(tmp_path, monkeypatch):
+    src, _ = _source(tmp_path)
+    msp = tmp_path / "msp"
+    msp.mkdir()
+    # Every class needs a training example for the class weights.
+    labels = ["angry", "happy", "sad", "surprise", "fear", "disgust", "neutral"]
+    rows = [f"msppodcast-{i}\t/m{i}.wav\t{c}\n" for i, c in enumerate(labels)]
+    rows.insert(2, "msppodcast-x\t/mx.wav\tcontempt\n")
+    (msp / "train.tsv").write_text("".join(rows))
+    (msp / "valid.tsv").write_text("msppodcast-9\t/m9.wav\tsad\n")
+    out = _env(monkeypatch, tmp_path, src, "", mode="labeled_only", out="m")
+    monkeypatch.setenv("MULTIDATASET_SER_05_LABELED", str(msp))
+    msb = builder.MultidatasetSer05Builder()
+    msb.build(recipe_dir=tmp_path)
+    train = (out / "manifest_filtered" / "train.tsv").read_text().splitlines()
+    assert [r.split("\t")[0] for r in train] == [f"msppodcast-{i}" for i in range(7)]
+    valid = (out / "manifest_filtered" / "valid.tsv").read_text()
+    assert valid == "msppodcast-9\t/m9.wav\tsad\n"
+    assert (out / "corpus2utt").read_text() == "msppodcast 0 1 2 3 4 5 6\n"
+    assert msb.is_built(recipe_dir=tmp_path)
+    monkeypatch.delenv("MULTIDATASET_SER_05_LABELED")
+    assert not msb.is_built(recipe_dir=tmp_path)
+
+
+def test_build_rejects_incomplete_labeled_set(tmp_path, monkeypatch):
+    src, _ = _source(tmp_path)
+    msp = tmp_path / "msp"
+    msp.mkdir()
+    (msp / "train.tsv").write_text("msppodcast-1\t/m1.wav\thappy\n")
+    _env(monkeypatch, tmp_path, src, "", mode="labeled_only")
+    monkeypatch.setenv("MULTIDATASET_SER_05_LABELED", str(msp))
+    with pytest.raises(ValueError, match="valid.tsv"):
+        builder.read_settings()
 
 
 def test_dataset_train_gives_label_prob(tmp_path, monkeypatch):

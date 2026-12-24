@@ -11,7 +11,8 @@ list written by ``local/select_pseudo_labels.py``, and writes, into
   labels, the class probabilities (space-separated, ``token_list`` order).
   A pseudo-labeled utterance's audio is a tar member
   (``<tar>#<offset>+<size>``, see ``dataset/tar_audio.py``).
-* ``manifest_filtered/valid.tsv``: multidataset_ser_04's validation set as is.
+* ``manifest_filtered/valid.tsv``: multidataset_ser_04's validation set as is
+  (or that of ``MULTIDATASET_SER_05_LABELED``).
 * ``token_list``: multidataset_ser_04's, so the class order (and the teacher's
   probabilities) stay aligned.
 * ``class_weights``: inverse class frequencies of this training set, counted
@@ -34,6 +35,12 @@ Settings (environment variables, read by ``build``):
   ``labeled_only``).
 * ``MULTIDATASET_SER_05_LABEL``: ``hard`` (the default; the argmax label
   only) or ``soft`` (keep the probabilities).
+* ``MULTIDATASET_SER_05_LABELED``: a directory whose ``train.tsv`` and
+  ``valid.tsv`` replace multidataset_ser_04's training and validation sets as
+  the labeled data, e.g. MSP-Podcast's Train and Development partitions
+  (``$MSPPODCAST_OUTPUT/manifest``). Rows whose label is not one of the
+  classes of ``token_list`` are left out (and counted in the log); the rows
+  must already be 0.5-30 s long. Unset: multidataset_ser_04's sets.
 """
 
 from __future__ import annotations
@@ -108,7 +115,30 @@ def read_settings() -> dict:
         pseudo = str(Path(pseudo).resolve())
     else:
         pseudo = ""
-    return {"mode": mode, "label": label_type, "pseudo": pseudo}
+    settings = {"mode": mode, "label": label_type, "pseudo": pseudo}
+    labeled = os.environ.get("MULTIDATASET_SER_05_LABELED", "")
+    if labeled:
+        root = Path(labeled).expanduser().resolve()
+        missing = [n for n in ("train.tsv", "valid.tsv") if not (root / n).is_file()]
+        if missing:
+            raise ValueError(
+                f"MULTIDATASET_SER_05_LABELED={labeled!r} lacks {', '.join(missing)}"
+            )
+        settings["labeled"] = str(root)
+    return settings
+
+
+def keep_known_labels(
+    rows: list[list[str]], classes: list[str], name: str
+) -> list[list[str]]:
+    """Return the rows whose label is one of ``classes``, logging the rest."""
+    kept = [row for row in rows if row[2] in classes]
+    dropped = Counter(row[2] for row in rows if row[2] not in classes)
+    for label, count in sorted(dropped.items()):
+        logger.info("%s: left out %d '%s' (not in token_list)", name, count, label)
+    if not kept:
+        raise ValueError(f"{name}: no row has a label in {classes}")
+    return kept
 
 
 def read_rows(path: Path) -> list[list[str]]:
@@ -215,7 +245,17 @@ class MultidatasetSer05Builder(DatasetBuilder):
 
         token_list = (source / "token_list").read_text(encoding="utf-8").split()
         classes = token_list[:-1]
-        labeled = read_rows(source / "manifest_filtered" / "train.tsv")
+        if "labeled" in settings:
+            labeled_dir = Path(settings["labeled"])
+            labeled = keep_known_labels(
+                read_rows(labeled_dir / "train.tsv"), classes, "labeled train"
+            )
+            valid = keep_known_labels(
+                read_rows(labeled_dir / "valid.tsv"), classes, "labeled valid"
+            )
+        else:
+            labeled = read_rows(source / "manifest_filtered" / "train.tsv")
+            valid = read_rows(source / "manifest_filtered" / "valid.tsv")
         pseudo: list[list[str]] = []
         if settings["mode"] != "labeled_only":
             pseudo = read_rows(Path(settings["pseudo"]))
@@ -234,10 +274,7 @@ class MultidatasetSer05Builder(DatasetBuilder):
 
         data_root.mkdir(parents=True, exist_ok=True)
         write_rows(data_root / "manifest_filtered" / "train.tsv", train)
-        shutil.copyfile(
-            source / "manifest_filtered" / "valid.tsv",
-            data_root / "manifest_filtered" / "valid.tsv",
-        )
+        write_rows(data_root / "manifest_filtered" / "valid.tsv", valid)
         shutil.copyfile(source / "token_list", data_root / "token_list")
         counter = Counter(row[2] for row in train)
         ClsSystem._write_class_weights(counter, token_list, data_root / "class_weights")
