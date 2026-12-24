@@ -24,6 +24,8 @@ RECIPE = Path(__file__).parents[4] / "egs3/multidataset_ser_04/cls"
 # | test_build_manifests_writes_eval_splits        | One set per chosen split          |
 # | test_check_roles_rejects_eval_splits_overlap   | eval_splits corpus with a role    |
 # | test_recipe_scores_msppodcast_test1_and_test2  | The recipe's eval_splits          |
+# | test_dataset_knows_every_test_set              | eval.yaml names are dataset splits|
+# | test_dataset_rejects_an_unknown_split          | Clear error                       |
 
 
 def _rows():
@@ -248,3 +250,26 @@ def test_recipe_scores_msppodcast_test1_and_test2():
     assert "msppodcast" not in builder.EVAL_CORPORA + builder.TRAIN_CORPORA
     assert builder._BUILD_ARGS["msppodcast"] == {"splits": ["test", "test2"]}
     builder.check_roles()
+
+
+def test_dataset_knows_every_test_set():
+    from egs3.multidataset_ser_04.cls.dataset import dataset
+
+    names = [
+        entry["data_src_args"]["split"]
+        for entry in yaml.safe_load((RECIPE / "conf/test_sets/eval.yaml").read_text())[
+            "dataset"
+        ]["test"]
+    ]
+    assert "msppodcast_test1" in names and "msppodcast_test2" in names
+    paths = dataset._SPLIT_MANIFEST_PATHS
+    assert [n for n in names if n not in paths] == []
+    eval_dir = dataset._EVAL_MANIFEST_DIR
+    assert paths["msppodcast_test2"] == f"{eval_dir}/msppodcast_test2.tsv"
+
+
+def test_dataset_rejects_an_unknown_split():
+    from egs3.multidataset_ser_04.cls.dataset import dataset
+
+    with pytest.raises(ValueError, match="Unknown split 'msppodcast_test3'"):
+        dataset.MultidatasetSer04Dataset("msppodcast_test3")

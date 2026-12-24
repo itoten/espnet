@@ -12,6 +12,7 @@ import soundfile as sf
 
 from egs3.multidataset_ser_04.cls.dataset.builder import (
     EVAL_CORPORA,
+    EVAL_SPLITS,
     MultidatasetSer04Builder,
     dev_manifest_path,
     dev_splits,
@@ -27,7 +28,8 @@ with resources.as_file(_CONFIG_RESOURCE) as _CONFIG_PATH:
     _CONFIG = load_config_with_defaults(str(_CONFIG_PATH), resolve=False)
 
 # Every split reads the `remove_long_short` output: `train`/`valid` from
-# `split_manifest_paths`, each evaluation corpus and each development set
+# `split_manifest_paths`, each evaluation corpus, each evaluation set made from
+# some splits of one corpus (`eval_splits`) and each development set
 # (`dev_ood_<corpus>`, `dev_id_<corpus>`), under its own name, from the file of
 # the same name as its unfiltered manifest in `eval_manifest_dir`.
 _SPLIT_MANIFEST_PATHS: dict[str, str] = {
@@ -38,7 +40,7 @@ _EVAL_MANIFEST_DIR = str(_CONFIG["dataset"]["eval_manifest_dir"])
 _SPLIT_MANIFEST_PATHS.update(
     {
         name: f"{_EVAL_MANIFEST_DIR}/{Path(eval_manifest_path(name)).name}"
-        for name in EVAL_CORPORA
+        for name in [*EVAL_CORPORA, *EVAL_SPLITS]
     }
 )
 _SPLIT_MANIFEST_PATHS.update(
@@ -77,8 +79,9 @@ class MultidatasetSer04Dataset(BaseDataset):
     """Merged dataset that returns ``{"speech", "label"}`` samples.
 
     Args:
-        split: ``train``, ``valid``, or the name of an evaluation corpus
-            (``eval_corpora`` in ``dataset/config.yaml``, e.g. ``ravdess``).
+        split: ``train``, ``valid``, or the name of an evaluation set
+            (``eval_corpora`` or ``eval_splits`` in ``dataset/config.yaml``,
+            e.g. ``ravdess`` or ``msppodcast_test1``).
         recipe_dir: Optional recipe root. When omitted, defaults to the
             recipe directory inferred from this module.
 
