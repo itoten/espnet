@@ -22,11 +22,13 @@ class VoxEmoEvalDataset(BaseDataset):
     item adds:
 
     - ``utt_id``: the manifest's utterance id.
-    - ``label_set``: the corpus's closed label set, as VoxEmo puts in the
-      prompt: the seven labels of the experiment (``labels`` in
-      multidataset_ser_04's ``dataset/config.yaml``) that occur in the
-      corpus, in that order, joined by ``", "``. It is taken from every row
-      of the corpus, before any subsampling.
+    - ``label_set``: the closed label set put in the prompt, joined by
+      ``", "``. With ``label_set="corpus"`` (VoxEmo's protocol) it is the
+      seven labels of the experiment (``labels`` in multidataset_ser_04's
+      ``dataset/config.yaml``) that occur in the corpus, in that order,
+      taken from every row of the corpus before any subsampling. With
+      ``label_set="all"`` it is all seven labels for every corpus, the
+      choice the trained models of ``../cls`` make.
 
     Args:
         split: Name of an evaluation corpus, e.g. ``ravdess``.
@@ -34,9 +36,11 @@ class VoxEmoEvalDataset(BaseDataset):
             random without replacement with ``seed`` and kept in manifest
             order; ``None`` keeps every row.
         seed: Seed of the draw.
+        label_set: ``corpus`` or ``all`` (see above).
 
     Raises:
-        ValueError: If a row's label is not one of the seven labels.
+        ValueError: If a row's label is not one of the seven labels, or
+            ``label_set`` is neither ``corpus`` nor ``all``.
 
     Examples:
         >>> ds = VoxEmoEvalDataset("legov2", max_utterances=100)  # doctest: +SKIP
@@ -52,16 +56,25 @@ class VoxEmoEvalDataset(BaseDataset):
     )
 
     def __init__(
-        self, split: str, max_utterances: int | None = None, seed: int = 0
+        self,
+        split: str,
+        max_utterances: int | None = None,
+        seed: int = 0,
+        label_set: str = "corpus",
     ) -> None:
         """Read the corpus's rows and choose the ones to keep."""
+        if label_set not in ("corpus", "all"):
+            raise ValueError(f"label_set must be 'corpus' or 'all', got {label_set!r}")
         self.corpus = MultidatasetSer05Dataset(split)
         labels = self.corpus.labels
         present = set(labels)
         unknown = sorted(present - set(LABELS))
         if unknown:
             raise ValueError(f"{split}: labels outside {LABELS}: {unknown}")
-        self.label_set = [label for label in LABELS if label in present]
+        if label_set == "all":
+            self.label_set = list(LABELS)
+        else:
+            self.label_set = [label for label in LABELS if label in present]
         self.utt_ids = self.corpus.utt_ids
 
         num_rows = len(labels)

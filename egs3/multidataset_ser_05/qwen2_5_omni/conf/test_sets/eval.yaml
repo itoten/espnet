@@ -1,6 +1,7 @@
 # The evaluation corpora of `../cls` (`../cls/conf/test_sets/eval.yaml`)
 # except emo_emilia: one test set per corpus, each prompted with its own
-# label set (`dataset/dataset.py`). Keep the names in step with that list.
+# label set or with all seven (`label_set`, `dataset/dataset.py`). Keep the
+# names in step with that list.
 dataset:
   test:
     - name: aesdd
@@ -9,177 +10,207 @@ dataset:
         split: aesdd
         max_utterances: ${max_utterances}
         seed: ${seed}
+        label_set: ${label_set}
     - name: brytserc
       data_src: egs3.multidataset_ser_05.qwen2_5_omni.dataset
       data_src_args:
         split: brytserc
         max_utterances: ${max_utterances}
         seed: ${seed}
+        label_set: ${label_set}
     - name: cafe
       data_src: egs3.multidataset_ser_05.qwen2_5_omni.dataset
       data_src_args:
         split: cafe
         max_utterances: ${max_utterances}
         seed: ${seed}
+        label_set: ${label_set}
     - name: cbesd
       data_src: egs3.multidataset_ser_05.qwen2_5_omni.dataset
       data_src_args:
         split: cbesd
         max_utterances: ${max_utterances}
         seed: ${seed}
+        label_set: ${label_set}
     - name: cremad
       data_src: egs3.multidataset_ser_05.qwen2_5_omni.dataset
       data_src_args:
         split: cremad
         max_utterances: ${max_utterances}
         seed: ${seed}
+        label_set: ${label_set}
     - name: dailytalk
       data_src: egs3.multidataset_ser_05.qwen2_5_omni.dataset
       data_src_args:
         split: dailytalk
         max_utterances: ${max_utterances}
         seed: ${seed}
+        label_set: ${label_set}
     - name: dialogs_ru
       data_src: egs3.multidataset_ser_05.qwen2_5_omni.dataset
       data_src_args:
         split: dialogs_ru
         max_utterances: ${max_utterances}
         seed: ${seed}
+        label_set: ${label_set}
     - name: dusha
       data_src: egs3.multidataset_ser_05.qwen2_5_omni.dataset
       data_src_args:
         split: dusha
         max_utterances: ${max_utterances}
         seed: ${seed}
+        label_set: ${label_set}
     - name: ears
       data_src: egs3.multidataset_ser_05.qwen2_5_omni.dataset
       data_src_args:
         split: ears
         max_utterances: ${max_utterances}
         seed: ${seed}
+        label_set: ${label_set}
     - name: emospeech_keywords
       data_src: egs3.multidataset_ser_05.qwen2_5_omni.dataset
       data_src_args:
         split: emospeech_keywords
         max_utterances: ${max_utterances}
         seed: ${seed}
+        label_set: ${label_set}
     - name: emota
       data_src: egs3.multidataset_ser_05.qwen2_5_omni.dataset
       data_src_args:
         split: emota
         max_utterances: ${max_utterances}
         seed: ${seed}
+        label_set: ${label_set}
     - name: emotiontalk
       data_src: egs3.multidataset_ser_05.qwen2_5_omni.dataset
       data_src_args:
         split: emotiontalk
         max_utterances: ${max_utterances}
         seed: ${seed}
+        label_set: ${label_set}
     - name: emovdb
       data_src: egs3.multidataset_ser_05.qwen2_5_omni.dataset
       data_src_args:
         split: emovdb
         max_utterances: ${max_utterances}
         seed: ${seed}
+        label_set: ${label_set}
     - name: jnv
       data_src: egs3.multidataset_ser_05.qwen2_5_omni.dataset
       data_src_args:
         split: jnv
         max_utterances: ${max_utterances}
         seed: ${seed}
+        label_set: ${label_set}
     - name: jvnv
       data_src: egs3.multidataset_ser_05.qwen2_5_omni.dataset
       data_src_args:
         split: jvnv
         max_utterances: ${max_utterances}
         seed: ${seed}
+        label_set: ${label_set}
     - name: legov2
       data_src: egs3.multidataset_ser_05.qwen2_5_omni.dataset
       data_src_args:
         split: legov2
         max_utterances: ${max_utterances}
         seed: ${seed}
+        label_set: ${label_set}
     - name: mcaespps
       data_src: egs3.multidataset_ser_05.qwen2_5_omni.dataset
       data_src_args:
         split: mcaespps
         max_utterances: ${max_utterances}
         seed: ${seed}
+        label_set: ${label_set}
     - name: meld
       data_src: egs3.multidataset_ser_05.qwen2_5_omni.dataset
       data_src_args:
         split: meld
         max_utterances: ${max_utterances}
         seed: ${seed}
+        label_set: ${label_set}
     - name: multidialog
       data_src: egs3.multidataset_ser_05.qwen2_5_omni.dataset
       data_src_args:
         split: multidialog
         max_utterances: ${max_utterances}
         seed: ${seed}
+        label_set: ${label_set}
     - name: nemo
       data_src: egs3.multidataset_ser_05.qwen2_5_omni.dataset
       data_src_args:
         split: nemo
         max_utterances: ${max_utterances}
         seed: ${seed}
+        label_set: ${label_set}
     - name: nonverbaltts
       data_src: egs3.multidataset_ser_05.qwen2_5_omni.dataset
       data_src_args:
         split: nonverbaltts
         max_utterances: ${max_utterances}
         seed: ${seed}
+        label_set: ${label_set}
     - name: pavoque
       data_src: egs3.multidataset_ser_05.qwen2_5_omni.dataset
       data_src_args:
         split: pavoque
         max_utterances: ${max_utterances}
         seed: ${seed}
+        label_set: ${label_set}
     - name: ravdess
       data_src: egs3.multidataset_ser_05.qwen2_5_omni.dataset
       data_src_args:
         split: ravdess
         max_utterances: ${max_utterances}
         seed: ${seed}
+        label_set: ${label_set}
     - name: shemo
       data_src: egs3.multidataset_ser_05.qwen2_5_omni.dataset
       data_src_args:
         split: shemo
         max_utterances: ${max_utterances}
         seed: ${seed}
+        label_set: ${label_set}
     - name: tess
       data_src: egs3.multidataset_ser_05.qwen2_5_omni.dataset
       data_src_args:
         split: tess
         max_utterances: ${max_utterances}
         seed: ${seed}
+        label_set: ${label_set}
     - name: thaiser
       data_src: egs3.multidataset_ser_05.qwen2_5_omni.dataset
       data_src_args:
         split: thaiser
         max_utterances: ${max_utterances}
         seed: ${seed}
+        label_set: ${label_set}
     - name: turevdb
       data_src: egs3.multidataset_ser_05.qwen2_5_omni.dataset
       data_src_args:
         split: turevdb
         max_utterances: ${max_utterances}
         seed: ${seed}
+        label_set: ${label_set}
     - name: utemo
       data_src: egs3.multidataset_ser_05.qwen2_5_omni.dataset
       data_src_args:
         split: utemo
         max_utterances: ${max_utterances}
         seed: ${seed}
+        label_set: ${label_set}
     - name: vesus
       data_src: egs3.multidataset_ser_05.qwen2_5_omni.dataset
       data_src_args:
         split: vesus
         max_utterances: ${max_utterances}
         seed: ${seed}
+        label_set: ${label_set}
     - name: vivae
       data_src: egs3.multidataset_ser_05.qwen2_5_omni.dataset
       data_src_args:
         split: vivae
         max_utterances: ${max_utterances}
         seed: ${seed}
+        label_set: ${label_set}

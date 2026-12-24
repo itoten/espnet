@@ -21,6 +21,11 @@
 #   MULTIDATASET_SER_05_LLM_MAX_UTTERANCES  keep at most this many utterances
 #                                           per test set, drawn with `seed`
 #                                           (default: all)
+#   MULTIDATASET_SER_05_LLM_LABEL_SET       labels offered in the prompt:
+#                                           `corpus` (default, VoxEmo: the
+#                                           labels that occur in the corpus)
+#                                           or `all` (the seven labels, as
+#                                           the trained models choose)
 #   MULTIDATASET_SER_05_LLM_BATCH_SIZE      utterances per batch (default 256;
 #                                           use 8 with transformers)
 defaults:
@@ -34,6 +39,7 @@ exp_tag: ${oc.env:MULTIDATASET_SER_05_LLM_EXP_TAG,voxemo_direct_qwen2_5_omni_7b}
 only: ${oc.env:MULTIDATASET_SER_05_LLM_TEST_SETS,null}
 max_utterances: ${oc.decode:${oc.env:MULTIDATASET_SER_05_LLM_MAX_UTTERANCES,null}}
 seed: 0
+label_set: ${oc.env:MULTIDATASET_SER_05_LLM_LABEL_SET,corpus}
 
 ##########################################################
 #                    MODEL AND OUTPUT                    #

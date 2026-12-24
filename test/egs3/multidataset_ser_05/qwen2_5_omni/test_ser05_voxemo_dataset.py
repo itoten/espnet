@@ -17,6 +17,8 @@ from egs3.multidataset_ser_05.qwen2_5_omni.dataset.dataset import VoxEmoEvalData
 # | test_subsample_is_seeded_and_ordered       | Same seed, same rows, sorted. |
 # | test_label_set_comes_from_the_whole_corpus | Not from the subsample.       |
 # | test_rejects_unknown_labels                | Outside LABELS -> error.      |
+# | test_label_set_all_offers_the_seven_labels | all: seven labels, any corpus.|
+# | test_rejects_unknown_label_set             | Neither corpus nor all.       |
 
 
 class FakeCorpus:
@@ -92,3 +94,27 @@ def test_rejects_unknown_labels(corpus):
 
     with pytest.raises(ValueError, match="calm"):
         VoxEmoEvalDataset("x")
+
+
+def test_label_set_all_offers_the_seven_labels(corpus):
+    corpus(["angry", "neutral"])
+
+    ds = VoxEmoEvalDataset("x", label_set="all")
+
+    assert ds.label_set == [
+        "neutral",
+        "happy",
+        "sad",
+        "angry",
+        "fear",
+        "surprise",
+        "disgust",
+    ]
+    assert ds[0]["label_set"].startswith("neutral, happy, sad")
+
+
+def test_rejects_unknown_label_set(corpus):
+    corpus(["angry"])
+
+    with pytest.raises(ValueError, match="'corpus' or 'all'"):
+        VoxEmoEvalDataset("x", label_set="seven")
