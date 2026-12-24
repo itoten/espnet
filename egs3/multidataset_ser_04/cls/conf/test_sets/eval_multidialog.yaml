@@ -1,8 +1,7 @@
 # Part of the evaluation sets (multidialog), for running inference on the
-# parts in parallel on separate GPUs. The three parts eval_multidialog,
-# eval_dusha and eval_rest together are `eval`, with roughly the same
-# number of utterances each; scoring them afterwards with `eval` gives the
-# same result as inferring `eval` at once.
+# parts in parallel on separate GPUs. The four parts eval_multidialog,
+# eval_dusha, eval_rest and eval_msppodcast together are `eval`; scoring them
+# afterwards with `eval` gives the same result as inferring `eval` at once.
 inference_subdir: inference
 dataset:
   test:

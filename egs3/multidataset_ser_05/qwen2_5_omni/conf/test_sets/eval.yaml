@@ -1,7 +1,7 @@
-# The evaluation corpora of `../cls` (`../cls/conf/test_sets/eval.yaml`)
-# except emo_emilia: one test set per corpus, each prompted with its own
-# label set or with all seven (`label_set`, `dataset/dataset.py`). Keep the
-# names in step with that list.
+# The evaluation sets of `../cls` (`../cls/conf/test_sets/eval.yaml`)
+# except emo_emilia: one test set per corpus, and MSP-Podcast's Test1 and
+# Test2 as two, each prompted with its own label set or with all seven
+# (`label_set`, `dataset/dataset.py`). Keep the names in step with that list.
 dataset:
   test:
     - name: aesdd
@@ -211,6 +211,20 @@ dataset:
       data_src: egs3.multidataset_ser_05.qwen2_5_omni.dataset
       data_src_args:
         split: vivae
+        max_utterances: ${max_utterances}
+        seed: ${seed}
+        label_set: ${label_set}
+    - name: msppodcast_test1
+      data_src: egs3.multidataset_ser_05.qwen2_5_omni.dataset
+      data_src_args:
+        split: msppodcast_test1
+        max_utterances: ${max_utterances}
+        seed: ${seed}
+        label_set: ${label_set}
+    - name: msppodcast_test2
+      data_src: egs3.multidataset_ser_05.qwen2_5_omni.dataset
+      data_src_args:
+        split: msppodcast_test2
         max_utterances: ${max_utterances}
         seed: ${seed}
         label_set: ${label_set}

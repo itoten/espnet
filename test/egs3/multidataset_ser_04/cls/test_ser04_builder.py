@@ -21,6 +21,9 @@ RECIPE = Path(__file__).parents[4] / "egs3/multidataset_ser_04/cls"
 # | test_dev_splits_names_both_devs                | 5 out-of-domain + 42 in-domain    |
 # | test_config_lists_match_the_builder            | test_sets and remove_long_short   |
 # | test_build_manifests_writes_both_devs          | Manifests of a small recipe       |
+# | test_build_manifests_writes_eval_splits        | One set per chosen split          |
+# | test_check_roles_rejects_eval_splits_overlap   | eval_splits corpus with a role    |
+# | test_recipe_scores_msppodcast_test1_and_test2  | The recipe's eval_splits          |
 
 
 def _rows():
@@ -117,12 +120,18 @@ def test_config_lists_match_the_builder():
         builder.dev_splits()
     )
     assert all(t["name"] == t["data_src_args"]["split"] for t in dev["dataset"]["test"])
+    eval_names = builder.EVAL_CORPORA + list(builder.EVAL_SPLITS)
     ev = yaml.safe_load((RECIPE / "conf/test_sets/eval.yaml").read_text())
-    assert [t["name"] for t in ev["dataset"]["test"]] == builder.EVAL_CORPORA
+    assert [t["name"] for t in ev["dataset"]["test"]] == eval_names
+    parts = []
+    for part in ("multidialog", "dusha", "rest", "msppodcast"):
+        text = (RECIPE / f"conf/test_sets/eval_{part}.yaml").read_text()
+        parts += [t["name"] for t in yaml.safe_load(text)["dataset"]["test"]]
+    assert sorted(parts) == sorted(eval_names)
     training = yaml.safe_load((RECIPE / "conf/training.yaml").read_text())
     splits = training["remove_long_short"]["splits"]
     dev_names = list(builder.dev_splits())
-    assert splits == ["train", "valid"] + builder.EVAL_CORPORA + dev_names
+    assert splits == ["train", "valid"] + eval_names + dev_names
     assert set(training["remove_long_short"]["manifest_paths"]) == set(splits)
 
 
@@ -147,7 +156,12 @@ def test_build_manifests_writes_both_devs(tmp_path, monkeypatch):
     monkeypatch.setattr(builder, "TRAIN_CORPORA", ["a", "b", "h"])
     monkeypatch.setattr(builder, "EVAL_CORPORA", ["e"])
     monkeypatch.setattr(builder, "CORPORA", ["a", "b", "e", "h"])
-    monkeypatch.setattr(builder, "read_corpus_rows", lambda name: rows[name])
+    monkeypatch.setattr(builder, "EVAL_SPLITS", {})
+    monkeypatch.setattr(
+        builder,
+        "read_corpus_rows",
+        lambda name, splits=builder.CORPUS_SPLITS: {s: rows[name][s] for s in splits},
+    )
     builder.build_manifests(tmp_path)
 
     def ids(name):
@@ -162,3 +176,75 @@ def test_build_manifests_writes_both_devs(tmp_path, monkeypatch):
     assert not train & (set(ids("dev_id_a")) | set(ids("dev_id_b")) | set(ids("valid")))
     assert len(ids("e")) == 40
     assert builder.manifests_built(tmp_path)
+
+
+def _small_recipe(tmp_path, monkeypatch, eval_splits):
+    wav = tmp_path / "x.wav"
+    wav.write_bytes(b"")
+    rows = {
+        name: {
+            "train": [(f"{name}-{i:02d}", str(wav), "happy") for i in range(20)],
+            "valid": [],
+            "test": [],
+        }
+        for name in ("a", "b")
+    }
+    rows["m"] = {
+        "test": [("m-1", str(wav), "sad"), ("m-2", str(wav), "contempt")],
+        "test2": [("m-3", str(wav), "neutral")],
+    }
+    cfg = dict(builder._CFG)
+    cfg["validation"] = {
+        "method": "held_out_corpora",
+        "held_out_corpora": {"corpora": ["b"]},
+    }
+    monkeypatch.setattr(builder, "_CFG", cfg)
+    monkeypatch.setattr(builder, "TRAIN_CORPORA", ["a", "b"])
+    monkeypatch.setattr(builder, "EVAL_CORPORA", [])
+    monkeypatch.setattr(builder, "CORPORA", ["a", "b", "m"])
+    monkeypatch.setattr(builder, "EVAL_SPLITS", eval_splits)
+    monkeypatch.setattr(
+        builder,
+        "read_corpus_rows",
+        lambda name, splits=builder.CORPUS_SPLITS: {s: rows[name][s] for s in splits},
+    )
+
+
+def test_build_manifests_writes_eval_splits(tmp_path, monkeypatch):
+    _small_recipe(
+        tmp_path,
+        monkeypatch,
+        {"m_test1": ("m", ("test",)), "m_test2": ("m", ("test2",))},
+    )
+    builder.build_manifests(tmp_path)
+
+    def ids(name):
+        text = (tmp_path / f"manifest/{name}.tsv").read_text()
+        return [line.split("\t")[0] for line in text.splitlines()]
+
+    # contempt is not one of the seven labels, so m-2 is left out.
+    assert ids("m_test1") == ["m-1"]
+    assert ids("m_test2") == ["m-3"]
+    assert builder.build_settings()["eval_splits"]["m_test2"] == {
+        "corpus": "m",
+        "splits": ["test2"],
+    }
+    assert builder.manifests_built(tmp_path)
+    (tmp_path / "manifest/m_test2.tsv").unlink()
+    assert not builder.manifests_built(tmp_path)
+
+
+def test_check_roles_rejects_eval_splits_overlap(tmp_path, monkeypatch):
+    _small_recipe(tmp_path, monkeypatch, {"a_test": ("a", ("test",))})
+    with pytest.raises(ValueError, match="eval_splits"):
+        builder.check_roles()
+
+
+def test_recipe_scores_msppodcast_test1_and_test2():
+    assert builder.EVAL_SPLITS == {
+        "msppodcast_test1": ("msppodcast", ("test",)),
+        "msppodcast_test2": ("msppodcast", ("test2",)),
+    }
+    assert "msppodcast" not in builder.EVAL_CORPORA + builder.TRAIN_CORPORA
+    assert builder._BUILD_ARGS["msppodcast"] == {"splits": ["test", "test2"]}
+    builder.check_roles()

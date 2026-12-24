@@ -53,11 +53,18 @@ recipe are reused as they are.
 | Out-of-domain dev | 5 more such corpora, held out whole: javanese_ser_2black0, resd, saraiki_ser, thorsten, uftbesd |
 | In-domain dev | 5 % of each of the 42 training corpora, at random |
 | Evaluation, one test set per corpus | the 31 others: aesdd, brytserc, cafe, cbesd, cremad, dailytalk, dialogs_ru, dusha, ears, emo_emilia, emospeech_keywords, emota, emotiontalk, emovdb, jnv, jvnv, legov2, mcaespps, meld, multidialog, nemo, nonverbaltts, pavoque, ravdess, shemo, tess, thaiser, turevdb, utemo, vesus, vivae |
+| Evaluation, one test set per partition | MSP-Podcast's Test1 and Test2 (msppodcast_test1, msppodcast_test2); its Train and Development partitions are not used |
 
 The 47 corpora that may be trained on hold 320,282 utterances (518.6 hours)
 with one of the seven labels and 0.5 to 30 s long; the out-of-domain dev holds
 6,434 of them (6.7 hours). eNTERFACE'05 (MIT) is left out while its site is
 down.
+
+MSP-Podcast's two public test partitions are scored apart because they were
+drawn differently: Test1 by the corpus's emotion retrieval, as its training
+data was, and Test2 from every speaking turn of 117 podcasts without it, so
+that most of its labels are neutral (Busso et al., The MSP-Podcast corpus,
+Section V-A).
 
 - **Roles.** Training uses the corpora whose license allows commercial use and
   puts no condition on what is made from them (CC0, CC BY, MIT, Apache,
@@ -252,6 +259,9 @@ Accounts and tokens:
   license to accept; see `egs3/emota/cls/readme.md`.
 - **VESUS** cannot be downloaded by a script: request it with the form named
   in `egs3/vesus/cls/readme.md` and put `VESUS.zip` in `$VESUS`.
+- **MSP-Podcast** cannot be downloaded by a script: request it from the MSP
+  lab (see `egs3/msppodcast/cls/readme.md`) and set `$MSPPODCAST` to the
+  directory holding the release files `Audios.tar.gz` and `Labels.zip`.
 
 ### Hugging Face: emotiontalk and rasa
 

@@ -2,10 +2,14 @@ builder:
   # Source layout -----------------------------------------------------------
   # The corpus is released under a licence agreement; this recipe never
   # downloads it.
+  # The release is read as distributed, in place: the audio from the
+  # gzipped tar and the label table from the zip.
   source_env_var: MSPPODCAST
   dataset_path: download
-  audio_subdir: Audios
-  labels_csv: Labels/Labels/labels_consensus.csv
+  audio_archive: Audios.tar.gz
+  audio_member_prefix: Audios/
+  labels_archive: Labels.zip
+  labels_member: Labels/labels_consensus.csv
   request_url: https://ecs.utdallas.edu/research/researchlabs/msp-lab/MSP-Podcast.html
 
   # Labels --------------------------------------------------------------
@@ -56,7 +60,8 @@ builder:
     test: manifest/test.tsv
     test2: manifest/test2.tsv
 
-  # Converted audio goes to `$MSPPODCAST_OUTPUT/wav/<utt_id>.wav`.
+  # Audio goes to `$MSPPODCAST_OUTPUT/wav/<utt_id>.wav`: copied as it is when
+  # it is already 16 kHz mono 16-bit PCM, resampled with ffmpeg otherwise.
   wav_subdir: wav
   sampling_rate: 16000
 

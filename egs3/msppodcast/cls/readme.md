@@ -77,6 +77,13 @@ files in 2,760 groups of byte-identical audio; they have not been examined and a
 
 ## Running
 
+Set `$MSPPODCAST` to the directory holding the release files as the MSP lab
+distributes them, `Audios.tar.gz` and `Labels.zip`; both are read in place,
+the audio archive from start to end once. A recipe that needs only some
+partitions passes `splits` to the builder (e.g. `[test, test2]`), and only
+those recordings are written.
+
+
 ```bash
 python run.py --stages create_dataset remove_long_short prepare_labels collect_stats \
     --training_config conf/training.yaml

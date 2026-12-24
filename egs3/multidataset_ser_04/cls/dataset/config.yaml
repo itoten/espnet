@@ -10,7 +10,8 @@ builder:
   # say whether the labels are automatic or the speech synthetic. One of the 72
   # is commented out while its server is down (see the readme). Seven corpora
   # were added on 2026-11-27 (beat, dialogs_ru, ears, emo_emilia, emota,
-  # santaliesc, vesus), so 78 are prepared.
+  # santaliesc, vesus), and MSP-Podcast on 2026-12-24 for evaluation only,
+  # so 79 are prepared.
   corpora:
     - aesdd
     - albemo
@@ -64,6 +65,9 @@ builder:
     - meld
     - mesd
     - mess
+    # Licensed by the MSP lab and placed by hand (see the readme); only its
+    # Test1 and Test2 partitions are prepared and used (`eval_splits`).
+    - msppodcast
     - multidialog             # kept_unverified
     - nemo
     - nonverbaltts
@@ -119,7 +123,8 @@ builder:
   # license of 2026-11-10 (CC BY-NC 4.0). Every corpus of `corpora` must
   # have exactly one role; `create_dataset` stops otherwise. Each corpus is
   # used in full: every split its own recipe writes (`train`, `valid`,
-  # `test`) is read from that recipe's unfiltered `manifest/`.
+  # `test`) is read from that recipe's unfiltered `manifest/`, except the
+  # corpora of `eval_splits`, which are read by the splits listed there.
   train_corpora:
     - albemo
     - banglaser
@@ -204,6 +209,28 @@ builder:
     - utemo
     - vesus
     - vivae
+
+  # Evaluation sets made of chosen splits of one corpus, each its own test
+  # set, for a corpus whose splits are not alike. MSP-Podcast's Test1 is
+  # drawn by the corpus's emotion retrieval, as its training data is; its
+  # Test2 is every speaking turn of 117 podcasts without that retrieval, so
+  # its labels are mostly neutral (Busso et al., The MSP-Podcast corpus,
+  # Section V-A). A corpus listed here takes the evaluation role and is not
+  # in `eval_corpora`; its Train and Development partitions are not used.
+  # `splits` are the corpus recipe's own split names.
+  eval_splits:
+    msppodcast_test1:
+      corpus: msppodcast
+      splits: [test]
+    msppodcast_test2:
+      corpus: msppodcast
+      splits: [test2]
+
+  # Keyword arguments given to a corpus recipe's builder (`is_built` and
+  # `build`), for a corpus of which only some splits are prepared.
+  corpus_build_args:
+    msppodcast:
+      splits: [test, test2]
 
   # Labels ----------------------------------------------------------------
   # `label_map` applies stage 1 of ser_dataset_db discussion 0004 (labels

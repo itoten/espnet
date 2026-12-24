@@ -1,0 +1,10 @@
+# Part of the evaluation sets (MSP-Podcast's Test1 and Test2), for running
+# inference on the parts in parallel on separate GPUs. The four parts
+# eval_multidialog, eval_dusha, eval_rest and eval_msppodcast together are
+# `eval`; scoring them afterwards with `eval` gives the same result as
+# inferring `eval` at once.
+inference_subdir: inference
+dataset:
+  test:
+    - {name: msppodcast_test1,    data_src_args: {split: msppodcast_test1}}
+    - {name: msppodcast_test2,    data_src_args: {split: msppodcast_test2}}

@@ -10,10 +10,14 @@ This recipe changes the data and how the model is run.
 
 ## Data
 
-The test sets are the evaluation corpora of `../cls`
+The test sets are the evaluation sets of `../cls`
 (`../cls/conf/test_sets/eval.yaml`) except `emo_emilia`, with the same rows,
-read through `MultidatasetSer05Dataset`. Each corpus is prompted with its own
-closed label set: the seven labels of the experiment that occur in it.
+read through `MultidatasetSer05Dataset`: one per corpus, and MSP-Podcast's
+Test1 and Test2 as two. Each set is prompted with a closed label set, by
+default its own (`MULTIDATASET_SER_05_LLM_LABEL_SET=corpus`, as VoxEmo does):
+the seven labels of the experiment that occur in it. With
+`MULTIDATASET_SER_05_LLM_LABEL_SET=all` every set is prompted with all seven,
+the choice the models of `../cls` make.
 `MULTIDATASET_SER_05_LLM_MAX_UTTERANCES` keeps at most that many utterances
 per corpus, drawn uniformly at random with `seed`; the label set still comes
 from the whole corpus.

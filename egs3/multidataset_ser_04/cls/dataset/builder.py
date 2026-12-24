@@ -9,8 +9,9 @@ failed.
 
 ``build`` then merges the corpora's own manifests (every split, unfiltered)
 into this recipe's: one training and one validation manifest from the
-training corpora, and one manifest per evaluation corpus, all keeping only
-the rows whose label is in ``labels``. How the validation rows are
+training corpora, one manifest per evaluation corpus, and one per evaluation
+set of ``eval_splits`` (chosen splits of one corpus), all keeping only the
+rows whose label is in ``labels``. How the validation rows are
 taken out of the training corpora is chosen by ``validation.method`` in
 ``dataset/config.yaml``; see :data:`VALIDATION_METHODS`.
 
@@ -61,6 +62,16 @@ _CFG = _load_builder_config()
 CORPORA: list[str] = [str(name) for name in _CFG["corpora"]]
 TRAIN_CORPORA: list[str] = [str(name) for name in _CFG["train_corpora"]]
 EVAL_CORPORA: list[str] = [str(name) for name in _CFG["eval_corpora"]]
+# Evaluation sets made of chosen splits of one corpus: name -> (corpus, splits).
+EVAL_SPLITS: dict[str, tuple[str, tuple[str, ...]]] = {
+    str(name): (str(spec["corpus"]), tuple(str(s) for s in spec["splits"]))
+    for name, spec in (_CFG.get("eval_splits") or {}).items()
+}
+# Keyword arguments for a corpus recipe's `is_built` and `build`.
+_BUILD_ARGS: dict[str, dict] = {
+    str(name): OmegaConf.to_container(args) if OmegaConf.is_config(args) else dict(args)
+    for name, args in (_CFG.get("corpus_build_args") or {}).items()
+}
 LABELS: list[str] = [str(label) for label in _CFG["labels"]]
 _LABEL_MAP: dict[str, str] = {str(k): str(v) for k, v in _CFG["label_map"].items()}
 # The splits every corpus recipe writes to its own `manifest/`.
@@ -170,19 +181,22 @@ def prepare_corpus(name: str, attempts: int, wait_seconds: float) -> CorpusResul
         module = load_dataset_module(data_src=f"{name}/cls")
     except Exception as exc:  # noqa: BLE001 - reported per corpus
         logger.error("%s: cannot load its recipe\n%s", name, traceback.format_exc())
-        return CorpusResult(name, False, 0, time.perf_counter() - start, _summarize(exc))
+        return CorpusResult(
+            name, False, 0, time.perf_counter() - start, _summarize(exc)
+        )
 
     recipe_root = Path(module.__file__).resolve().parents[1]
     builder = module.DatasetBuilder()
+    build_args = _BUILD_ARGS.get(name, {})
     wait = float(wait_seconds)
     for attempt in range(1, attempts + 1):
         try:
             if not builder.is_source_prepared(recipe_dir=recipe_root):
                 logger.info("%s: downloading (attempt %d/%d)", name, attempt, attempts)
                 builder.prepare_source(recipe_dir=recipe_root)
-            if not builder.is_built(recipe_dir=recipe_root):
+            if not builder.is_built(recipe_dir=recipe_root, **build_args):
                 logger.info("%s: building", name)
-                builder.build(recipe_dir=recipe_root)
+                builder.build(recipe_dir=recipe_root, **build_args)
             return CorpusResult(name, True, attempt, time.perf_counter() - start)
         except Exception as exc:  # noqa: BLE001 - one corpus must not stop the rest
             if attempt < attempts and is_transient(exc):
@@ -221,7 +235,7 @@ def _is_ready(name: str) -> bool:
         recipe_root = Path(module.__file__).resolve().parents[1]
         builder = module.DatasetBuilder()
         return builder.is_source_prepared(recipe_dir=recipe_root) and builder.is_built(
-            recipe_dir=recipe_root
+            recipe_dir=recipe_root, **_BUILD_ARGS.get(name, {})
         )
     except Exception:  # noqa: BLE001 - anything wrong means "not ready"
         return False
@@ -251,7 +265,14 @@ def check_roles() -> None:
             that is not in ``corpora``.
     """
     train, evals, corpora = set(TRAIN_CORPORA), set(EVAL_CORPORA), set(CORPORA)
+    split_corpora = {corpus for corpus, _ in EVAL_SPLITS.values()}
     problems = []
+    if split_corpora & (train | evals):
+        problems.append(
+            "in `eval_splits` and another role: "
+            f"{sorted(split_corpora & (train | evals))}"
+        )
+    evals |= split_corpora
     if train & evals:
         problems.append(f"in both roles: {sorted(train & evals)}")
     if corpora - train - evals:
@@ -267,16 +288,20 @@ def eval_manifest_path(name: str) -> str:
     return f"manifest/{name}.tsv"
 
 
-def read_corpus_rows(name: str) -> dict[str, list[Row]]:
-    """Read every split of one corpus recipe's unfiltered manifest.
+def read_corpus_rows(
+    name: str, splits: Sequence[str] = CORPUS_SPLITS
+) -> dict[str, list[Row]]:
+    """Read splits of one corpus recipe's unfiltered manifest.
 
     The corpus must already be prepared (``prepare_source`` does that).
 
     Args:
         name: Corpus recipe directory under ``egs3/``, e.g. ``ravdess``.
+        splits: The corpus recipe's splits to read; every split in
+            :data:`CORPUS_SPLITS` by default.
 
     Returns:
-        dict[str, list[Row]]: Rows of each split in :data:`CORPUS_SPLITS`.
+        dict[str, list[Row]]: Rows of each split in ``splits``.
 
     Raises:
         FileNotFoundError: If a manifest of the corpus is missing.
@@ -290,7 +315,7 @@ def read_corpus_rows(name: str) -> dict[str, list[Row]]:
         str(recipe_root / "dataset" / "config.yaml"), resolve=False
     )["builder"]
     rows: dict[str, list[Row]] = {}
-    for split in CORPUS_SPLITS:
+    for split in splits:
         path = data_root / str(corpus_cfg["manifest_paths"][split])
         with path.open(encoding="utf-8") as fh:
             rows[split] = [
@@ -349,7 +374,9 @@ def random_per_corpus(
     """
     ratio = float(params["ratio"])
     if not 0 < ratio < 1:
-        raise ValueError(f"validation.random_per_corpus.ratio must be in (0, 1): {ratio}")
+        raise ValueError(
+            f"validation.random_per_corpus.ratio must be in (0, 1): {ratio}"
+        )
     seed = int(params["seed"])
     train: list[Row] = []
     valid: list[Row] = []
@@ -358,12 +385,14 @@ def random_per_corpus(
         if not pooled:
             continue
         n_valid = max(1, round(ratio * len(pooled)))
-        chosen = set(random.Random(_corpus_seed(seed, corpus)).sample(range(len(pooled)), n_valid))
+        chosen = set(
+            random.Random(_corpus_seed(seed, corpus)).sample(
+                range(len(pooled)), n_valid
+            )
+        )
         for index, row in enumerate(pooled):
             (valid if index in chosen else train).append(row)
-        logger.info(
-            "validation: %s: %d of %d rows", corpus, n_valid, len(pooled)
-        )
+        logger.info("validation: %s: %d of %d rows", corpus, n_valid, len(pooled))
     return train, valid
 
 
@@ -419,7 +448,9 @@ def held_out_corpora(
     """
     held = [str(name) for name in params.get("corpora") or []]
     if not held:
-        raise ValueError("validation.held_out_corpora.corpora must name at least one corpus")
+        raise ValueError(
+            "validation.held_out_corpora.corpora must name at least one corpus"
+        )
     if len(set(held)) != len(held):
         raise ValueError(f"validation.held_out_corpora.corpora repeats a name: {held}")
     unknown = sorted(set(held) - set(rows))
@@ -532,13 +563,25 @@ def build_settings() -> dict:
     return {
         "train_corpora": TRAIN_CORPORA,
         "eval_corpora": EVAL_CORPORA,
+        **(
+            {
+                "eval_splits": {
+                    name: {"corpus": corpus, "splits": list(splits)}
+                    for name, (corpus, splits) in EVAL_SPLITS.items()
+                }
+            }
+            if EVAL_SPLITS
+            else {}
+        ),
         "labels": LABELS,
         "label_map": _LABEL_MAP,
         "validation": {
             "method": method,
-            "params": OmegaConf.to_container(params)
-            if OmegaConf.is_config(params)
-            else dict(params),
+            "params": (
+                OmegaConf.to_container(params)
+                if OmegaConf.is_config(params)
+                else dict(params)
+            ),
             "in_domain_dev": in_domain,
         },
     }
@@ -586,10 +629,12 @@ def build_manifests(data_root: Path) -> None:
     keep = set(LABELS)
     dropped: Counter = Counter()
 
-    def filtered(name: str) -> dict[str, list[Row]]:
+    def filtered(
+        name: str, splits: Sequence[str] = CORPUS_SPLITS
+    ) -> dict[str, list[Row]]:
         """Read one corpus, map its labels and keep only those in ``labels``."""
         result: dict[str, list[Row]] = {}
-        for split, rows in read_corpus_rows(name).items():
+        for split, rows in read_corpus_rows(name, splits).items():
             result[split] = []
             for utt_id, wav_path, label in rows:
                 label = map_label(label)
@@ -646,8 +691,14 @@ def build_manifests(data_root: Path) -> None:
         write_manifest(_lines(rows), data_root / dev_manifest_path(split))
     logger.info("development sets: %d, %d rows in all", len(dev_rows), len(dev_all))
 
-    for name in EVAL_CORPORA:
-        rows = [row for split_rows in filtered(name).values() for row in split_rows]
+    eval_sets = {name: (name, CORPUS_SPLITS) for name in EVAL_CORPORA}
+    eval_sets.update(EVAL_SPLITS)
+    for name, (corpus, splits) in eval_sets.items():
+        rows = [
+            row
+            for split_rows in filtered(corpus, splits).values()
+            for row in split_rows
+        ]
         if not rows:
             raise ValueError(f"{name}: no row has a label in `labels`")
         _check_unique_and_present(rows, name)
@@ -666,6 +717,7 @@ def manifests_built(data_root: Path) -> bool:
     """Tell whether every manifest exists and was built with the current settings."""
     paths = [str(p) for p in _CFG["manifest_paths"].values()]
     paths += [eval_manifest_path(name) for name in EVAL_CORPORA]
+    paths += [eval_manifest_path(name) for name in EVAL_SPLITS]
     paths += [dev_manifest_path(split) for split in dev_splits()]
     if not all((data_root / p).is_file() for p in paths):
         return False

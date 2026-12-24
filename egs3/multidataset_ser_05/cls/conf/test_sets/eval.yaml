@@ -1,7 +1,9 @@
 # The evaluation sets (the default of MULTIDATASET_SER_05_TEST_SETS): one test
-# set per evaluation corpus (`eval_corpora` in `dataset/config.yaml`), each
-# with the rows of every split of that corpus whose label is one of the seven
-# classes and whose duration is 0.5 to 30 s (`remove_long_short`). Scored into
+# set per evaluation corpus of multidataset_ser_04 (`eval_corpora` in its
+# `dataset/config.yaml`), each with the rows of every split of that corpus,
+# then one per set of its `eval_splits` (MSP-Podcast's Test1 and Test2), each
+# with the rows of its splits; only rows whose label is one of the seven
+# classes and whose duration is 0.5 to 30 s (`remove_long_short`) are kept. Scored into
 # `<exp_dir>/inference/<weights>/`.
 inference_subdir: inference
 dataset:
@@ -37,3 +39,5 @@ dataset:
     - {name: utemo,               data_src_args: {split: utemo}}
     - {name: vesus,               data_src_args: {split: vesus}}
     - {name: vivae,               data_src_args: {split: vivae}}
+    - {name: msppodcast_test1,    data_src_args: {split: msppodcast_test1}}
+    - {name: msppodcast_test2,    data_src_args: {split: msppodcast_test2}}

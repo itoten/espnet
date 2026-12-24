@@ -94,6 +94,8 @@ remove_long_short:
     - utemo
     - vesus
     - vivae
+    - msppodcast_test1
+    - msppodcast_test2
     - dev_ood_javanese_ser_2black0
     - dev_ood_resd
     - dev_ood_saraiki_ser
@@ -176,6 +178,8 @@ remove_long_short:
     utemo: ${data_dir}/manifest/utemo.tsv
     vesus: ${data_dir}/manifest/vesus.tsv
     vivae: ${data_dir}/manifest/vivae.tsv
+    msppodcast_test1: ${data_dir}/manifest/msppodcast_test1.tsv
+    msppodcast_test2: ${data_dir}/manifest/msppodcast_test2.tsv
     dev_ood_javanese_ser_2black0: ${data_dir}/manifest/dev_ood_javanese_ser_2black0.tsv
     dev_ood_resd: ${data_dir}/manifest/dev_ood_resd.tsv
     dev_ood_saraiki_ser: ${data_dir}/manifest/dev_ood_saraiki_ser.tsv
