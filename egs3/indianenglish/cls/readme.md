@@ -6,7 +6,7 @@ test split, classifying each recording into one of four emotions.
 
 [Indian English Speech Emotion Dataset](https://data.mendeley.com/datasets/mtk28hgc6x/1)
 (Mendeley Data, V1, doi:10.17632/mtk28hgc6x.1, published 2025-06-09) holds
-English speech with Indian accents labeled `angry`, `happy`, `neutral` or `sad`.
+acted English speech with Indian accents labeled `angry`, `happy`, `neutral` or `sad`.
 There is no `disgust`, `fear` or `surprise`. The contributors listed on Mendeley
 Data are harsh harsh, Yash Singh, Nikhil Singh and Ayush Bhardwaj (BMS College of
 Engineering). No paper is linked to the dataset.
@@ -46,7 +46,7 @@ How these were counted: the emotion folder each file is in. The release has no d
 
 - The description says the original set has 1,000 samples and the augmented set 3,000; the zips hold 747 and 2,241. The `.wav` files are Ogg Opus.
 - 33 groups (83 files) are byte-identical; in 2 groups the labels differ (`Angry/046` and `Neutral/002`, `Angry/071` and `Sad/085`).
-- The zip's `README.md` says each emotion is spoken from a fixed list of 10 sentences (the neutral list shows 9) by multiple actors; the description says native Indian English speakers. Whether the speech is acted is not stated.
+- The zip's `README.md` gives a fixed list of 10 sentences for each emotion, but the neutral list shows 9.
 
 
 ## What is used
@@ -74,11 +74,10 @@ the difference was not investigated. Two properties of the files matter:
 Durations range from 1.14 to 7.44 seconds (median 2.74), so `remove_long_short`
 drops nothing.
 
-The zip's `README.md` says every emotion is spoken from a fixed list of 10
-sentences (the neutral list shows 9) "by multiple actors". So the same sentences
-occur in train, valid and test, and the dataset description's wording ("native
-Indian English speakers") and the README's ("actors") do not settle whether the
-speech is acted. The release does not say who spoke which file.
+The speech is acted: the zip's `README.md` says every emotion is spoken from a
+fixed list of 10 sentences (the neutral list shows 9) "by multiple actors". So the
+same sentences occur in train, valid and test. The release does not say who spoke
+which file.
 
 Two environment variables control where the data lives. Both are optional and
 default to `download/` and `data/` under the recipe.
