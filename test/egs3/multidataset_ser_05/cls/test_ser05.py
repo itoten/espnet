@@ -344,24 +344,29 @@ def test_first_token_ids_must_differ():
 def _selection_inputs(tmp_path):
     cand = tmp_path / "cand"
     (cand / "shards").mkdir(parents=True)
-    ids = [f"emiliayodas-EN_v{i % 3}_W{i}" for i in range(6)]
+    ids = [f"emiliayodas-EN_v{i % 3}_W{i}" for i in range(8)]
     pd.DataFrame({
-        "utt_id": ids, "path": [f"/t/a.tar#{i}+1" for i in range(6)],
-        "video": [f"v{i % 3}" for i in range(6)], "duration": [3600.0] * 6,
+        "utt_id": ids, "path": [f"/t/a.tar#{i}+1" for i in range(8)], "duration": [3600.0] * 8,
     }).to_parquet(cand / "candidates.parquet")
     (cand / "shards" / "shard000.tsv").write_text("".join(f"{u}\t/p\n" for u in ids))
-    speech = np.full((6, 7), 0.01)
-    tops = [0, 1, 1, 2, 3, 0]  # neutral happy happy angry sad neutral
-    for row, top in enumerate(tops):
-        speech[row, top] = 0.94
-    (tmp_path / "sp" / "shard000").mkdir(parents=True)
-    (tmp_path / "sp" / "shard000" / "score.scp").write_text(
-        "".join(f"{i} " + " ".join(map(str, speech[i])) + "\n" for i in range(6)))
-    text = pd.DataFrame({"utt_id": ids})
-    text_tops = [0, 1, 1, 2, 4, 0]  # row 4 disagrees
-    for c, name in enumerate(CLASSES):
-        text[f"p_{name}"] = [0.94 if t == c else 0.01 for t in text_tops]
-    text.to_parquet(tmp_path / "olmo.parquet")
+    # neutral x3, happy x2, angry, sad, and a happy row below the confidence floor
+    tops = [0, 0, 0, 1, 1, 2, 3, 1]
+    for name in ("whisper", "hubert"):
+        speech = np.full((8, 7), 0.01)
+        speech[7] = 0.14
+        for row, top in enumerate(tops):
+            speech[row, top] = 0.94 if row < 7 else 0.16
+        (tmp_path / name / "shard000").mkdir(parents=True)
+        (tmp_path / name / "shard000" / "score.scp").write_text(
+            "".join(f"{i} " + " ".join(map(str, speech[i])) + "\n" for i in range(8)))
+    text_tops = [0, 0, 0, 1, 4, 2, 3, 1]  # row 4 disagrees
+    for name in ("gemma", "gptoss"):
+        text = pd.DataFrame({"utt_id": ids})
+        for c, label in enumerate(CLASSES):
+            text[f"p_{label}"] = [0.94 if t == c else 0.01 for t in text_tops]
+        (tmp_path / name).mkdir()
+        text.iloc[:4].to_parquet(tmp_path / name / "part000.parquet")
+        text.iloc[4:].to_parquet(tmp_path / name / "part001.parquet")
     token_list = tmp_path / "token_list"
     token_list.write_text("\n".join(CLASSES + ["<unk>"]) + "\n")
     return cand, token_list
@@ -371,31 +376,36 @@ def test_select_pseudo_labels_end_to_end(tmp_path, monkeypatch):
     select = _load_local("select_pseudo_labels")
     cand, token_list = _selection_inputs(tmp_path)
     monkeypatch.setattr(sys, "argv", [
-        "x", "--candidates", str(cand / "candidates.parquet"), "--speech_dir", str(tmp_path / "sp"),
-        "--text", str(tmp_path / "olmo.parquet"), "--token_list", str(token_list),
-        "--out_dir", str(tmp_path / "out"), "--hours", "7", "--max_per_video", "5"])
+        "x", "--candidates", str(cand / "candidates.parquet"),
+        "--speech_dir", str(tmp_path / "whisper"), str(tmp_path / "hubert"),
+        "--text", str(tmp_path / "gemma"), str(tmp_path / "gptoss"), "--token_list", str(token_list),
+        "--out_dir", str(tmp_path / "out"), "--cap_class", "happy"])
     select.main()
     rows = [line.split("\t") for line in (tmp_path / "out" / "pseudo.tsv").read_text().splitlines()]
-    labels = sorted(r[2] for r in rows)
-    # 1 h per class: one neutral, one happy, one angry; sad row disagrees
-    assert labels == ["angry", "happy", "neutral"]
+    # rules keep neutral x3, happy x1 (row 4 disagrees, row 7 is not confident), angry, sad;
+    # the cap (happy's count, 1) keeps one of each
+    assert sorted(r[2] for r in rows) == ["angry", "happy", "neutral", "sad"]
+    assert [r[0] for r in rows] == sorted((r[0] for r in rows), key=lambda u: int(u.split("W")[1]))
     assert all(abs(sum(map(float, r[3].split())) - 1) < 1e-3 for r in rows)
     summary = json.loads((tmp_path / "out" / "summary.json").read_text())
-    assert summary["counts"]["agreement"] == 5 and summary["text_teachers"] == ["olmo"]
-    assert len(pd.read_parquet(tmp_path / "out" / "selected.parquet")) == 3
+    assert summary["counts"]["agreement"] == 7 and summary["counts"]["cap_utts"] == 1
+    assert summary["counts"]["after_rules"]["neutral"] == 3
 
 
-def test_select_respects_per_video_cap():
+def test_select_geometric_mean_and_seed():
     select = _load_local("select_pseudo_labels")
-    q = [np.eye(7)[0] * 0.9 + 0.1 / 7 for _ in range(4)]
-    df = pd.DataFrame({"q": q, "speech": q, "video": ["a", "a", "a", "b"], "duration": [1.0] * 4})
-    kept, counts = select.select(df, CLASSES, 0, 0.5, 2, False)
-    assert counts["per_video"] == 3 and len(kept) == 3
+    p = select.geometric_mean([np.array([[0.0, 1.0]]), np.array([[1.0, 0.0]])])
+    assert np.allclose(p, [[0.5, 0.5]])  # both floored at 1e-8
+    p_speech = np.tile(np.eye(7)[0] * 0.9 + 0.1 / 7, (10, 1))
+    p_speech[9] = np.eye(7)[1] * 0.9 + 0.1 / 7
+    a, label, counts = select.select(p_speech, p_speech, CLASSES, 0.7, "happy", 0)
+    b, _, _ = select.select(p_speech, p_speech, CLASSES, 0.7, "happy", 0)
+    assert counts["selected"]["neutral"] == 1 and len(a) == 2 and (a == b).all()
 
 
 def test_select_speech_score_mismatch(tmp_path):
     select = _load_local("select_pseudo_labels")
     cand, _ = _selection_inputs(tmp_path)
-    (tmp_path / "sp" / "shard000" / "score.scp").write_text("0 " + " ".join(["0.1"] * 7) + "\n")
-    with pytest.raises(ValueError, match="1 rows for 6"):
-        select.read_speech_scores(cand / "shards", tmp_path / "sp", 7)
+    (tmp_path / "whisper" / "shard000" / "score.scp").write_text("0 " + " ".join(["0.1"] * 7) + "\n")
+    with pytest.raises(ValueError, match="1 rows for 8"):
+        select.read_speech_scores(cand / "shards", tmp_path / "whisper", 7)

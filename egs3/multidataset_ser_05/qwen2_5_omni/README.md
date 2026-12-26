@@ -17,7 +17,10 @@ Test1 and Test2 as two. Each set is prompted with a closed label set, by
 default its own (`MULTIDATASET_SER_05_LLM_LABEL_SET=corpus`, as VoxEmo does):
 the seven labels of the experiment that occur in it. With
 `MULTIDATASET_SER_05_LLM_LABEL_SET=all` every set is prompted with all seven,
-the choice the models of `../cls` make.
+the choice the models of `../cls` make. The labels are listed in the order of
+`multidataset_ser_04`'s label list (`neutral, happy, sad, angry, fear,
+surprise, disgust`), which differs from the order the text teachers of
+`../cls` are given.
 `MULTIDATASET_SER_05_LLM_MAX_UTTERANCES` keeps at most that many utterances
 per corpus, drawn uniformly at random with `seed`; the label set still comes
 from the whole corpus.
