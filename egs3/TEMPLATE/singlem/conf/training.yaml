@@ -1,0 +1,154 @@
+##########################################################
+#                    TRAINING SETTING                    #
+##########################################################
+# Quick usage:
+#   python run.py --stages create_dataset --training_config conf/training.yaml
+#   python run.py --stages train --training_config conf/training.yaml
+#
+# This is the shared default merged under every SingLEM recipe's training
+# config. It holds the path scaffold and the pretraining settings of the
+# paper (Sukhbaatar et al., IEEE JBHI 2026, arXiv 2509.17920v3, Sec. IV-E);
+# the recipe config adds its dataset.
+#
+# Main stages and what this config is used for:
+# - `create_dataset`: uses `create_dataset` and `dataset`
+# - `train`: uses most fields in this file
+#
+# Every item is a single-channel window of the same length, so batches are
+# made by a plain PyTorch DataLoader: no `collect_stats` and no shape files.
+
+##########################################################
+#                  SYSTEM AND PATH SETTING               #
+##########################################################
+num_device: ${oc.decode:${oc.env:NUM_DEVICE,1}}
+num_nodes: ${oc.decode:${oc.env:NUM_NODES,1}}
+
+# Left empty so `model` is instantiated directly via Hydra.
+task:
+
+# Path scaffold relative to the recipe root.
+recipe_dir: .
+data_dir: ${recipe_dir}/data
+exp_tag: ${self_name:}
+exp_dir: ${recipe_dir}/exp/${exp_tag}
+
+##########################################################
+#                 DATASET CREATION SETTING               #
+##########################################################
+# Forwarded as keyword arguments to the recipe `DatasetBuilder` methods.
+create_dataset:
+  recipe_dir: ${recipe_dir}
+
+##########################################################
+#                    DATASET DEFINITION                  #
+##########################################################
+# Each item is `{"eeg": float32 array of shape (window,)}`: one window of one
+# channel at 128 Hz, in microvolts times 1e-2. No preprocessor is applied.
+dataset:
+  _target_: espnet3.components.data.data_organizer.DataOrganizer
+  _recursive_: false
+  recipe_dir: ${recipe_dir}
+  train:
+  valid:
+  test:
+  preprocessor:
+
+##########################################################
+#                      MODEL SETTING                     #
+##########################################################
+# The official SingLEM network with the paper's pretraining loss. The loss
+# weights and the Huber threshold are not given in the paper; equal weights
+# and torch's default threshold are used (see the model's docstring).
+model:
+  _target_: espnet3.systems.singlem.src.pretrain_model.SingLEMPretrainModel
+  singlem_config:
+    mask_prob: 0.5
+  token_hop: 96
+  masked_weight: 1.0
+  unmasked_weight: 1.0
+  band_weight: 1.0
+  huber_delta: 1.0
+  band_hz:
+    - 13.0
+    - 50.0
+  band_reduction: sum
+  sample_rate: 128
+
+##########################################################
+#                  OPTIMIZATION SETTING                  #
+##########################################################
+# AdamW (beta 0.9/0.95, weight decay 0.1); cosine decay of the learning rate
+# from 1e-4 to 1e-6 over the epochs.
+optimizer:
+  _target_: torch.optim.AdamW
+  lr: 1.0e-4
+  betas:
+    - 0.9
+    - 0.95
+  weight_decay: 0.1
+
+scheduler:
+  _target_: torch.optim.lr_scheduler.CosineAnnealingLR
+  T_max: ${trainer.max_epochs}
+  eta_min: 1.0e-6
+scheduler_interval: epoch  # `step` or `epoch`
+scheduler_monitor:
+
+best_model_criterion:
+  - - valid/loss
+    - 1
+    - min
+
+seed: 0
+init:
+
+parallel:
+  env: local
+  n_workers: 1
+  allow_overwrite_lock: false
+
+##########################################################
+#                   DATALOADER SETTING                   #
+##########################################################
+# A batch of 1024 windows, as in the paper. With several devices this is the
+# batch of each device; divide it to keep the paper's global batch.
+dataloader:
+  collate_fn:
+    _target_: espnet2.train.collate_fn.CommonCollateFn
+    int_pad_value: -1
+  train:
+    iter_factory:
+    batch_size: 1024
+    shuffle: true
+    drop_last: true
+    num_workers: 8
+    pin_memory: true
+    persistent_workers: true
+  valid:
+    iter_factory:
+    batch_size: ${dataloader.train.batch_size}
+    shuffle: false
+    drop_last: false
+    num_workers: ${dataloader.train.num_workers}
+    pin_memory: true
+    persistent_workers: true
+
+##########################################################
+#                     TRAINER SETTING                    #
+##########################################################
+trainer:
+  accelerator: auto
+  devices: ${num_device}
+  num_nodes: ${num_nodes}
+  accumulate_grad_batches: 1
+  check_val_every_n_epoch: 1
+  gradient_clip_val: 1.0
+  log_every_n_steps: 100
+  max_epochs: 16
+  logger:
+    - _target_: lightning.pytorch.loggers.TensorBoardLogger
+      save_dir: ${exp_dir}/tensorboard
+      name: tb_logger
+  strategy: ddp
+
+fit: {}

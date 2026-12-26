@@ -1,0 +1,29 @@
+##########################################################
+#                    TRAINING SETTING                    #
+##########################################################
+# SingLEM pretraining on every OpenBMI recording (MI, ERP and SSVEP tasks).
+# Quick usage (two separate commands; see README.md):
+#   python run.py --stages create_dataset --training_config conf/training.yaml
+#   python run.py --stages train --training_config conf/training.yaml
+#
+# The model, optimiser, schedule, batch and epochs are the TEMPLATE's, i.e.
+# the paper's (egs3/TEMPLATE/singlem/conf/training.yaml).
+
+##########################################################
+#                  SYSTEM AND PATH SETTING               #
+##########################################################
+# The builder writes its blob and manifests here.
+data_dir: ${oc.env:OPENBMI_OUTPUT,./data}
+
+##########################################################
+#                    DATASET DEFINITION                  #
+##########################################################
+dataset:
+  train:
+    - data_src: egs3.openbmi.singlem.dataset
+      data_src_args:
+        split: train
+  valid:
+    - data_src: egs3.openbmi.singlem.dataset
+      data_src_args:
+        split: valid

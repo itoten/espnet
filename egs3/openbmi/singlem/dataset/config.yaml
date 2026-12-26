@@ -1,0 +1,74 @@
+# OpenBMI for SingLEM pretraining: every recording of the three tasks (MI,
+# ERP, SSVEP), cut into single-channel windows. The corpus-wide settings
+# (location of the files, download, record, subject split, output directory)
+# are those of the OpenBMI classification recipe,
+# `egs3/openbmi/eegcls/dataset/config.yaml`, and are read from there.
+builder:
+  # Files in `files.tsv` by the end of their name; empty takes every `.mat`
+  # file (108 per task).
+  file_suffix: ""
+
+  # Signals read from each `EEG_<TASK>_{train,test}` struct: the continuous
+  # recording `x` and the resting periods before and after it. A resting
+  # period that repeats one already read from the same file is skipped.
+  parts:
+    - x
+    - pre_rest
+    - post_rest
+
+  # Preprocessing, in the order of the paper (Sec. III-A): band-pass,
+  # power-line notch, resampling, rejection of high-amplitude samples, scaling.
+  # Filters are applied forwards and backwards (zero phase).
+  bandpass_hz:
+    - 0.5
+    - 50.0
+  bandpass_order: 4
+  # OpenBMI was recorded in Korea, where the mains frequency is 60 Hz.
+  line_freq_hz: 60.0
+  notch_quality: 30.0
+  sample_rate: 128
+  # Samples whose absolute value exceeds this many microvolts are removed;
+  # they split a channel into clean segments, and no window crosses them.
+  reject_uv: 100.0
+  # Microvolts are multiplied by this factor (the paper's 1e4 on volts).
+  scale: 0.01
+
+  # Each window holds `tokens_per_window` tokens of `token_len` samples that
+  # start every `token_hop` samples: (16 - 1) * 96 + 128 = 1568 samples,
+  # 12.25 s. Windows are cut back to back from each clean segment; the rest
+  # of a segment shorter than one window is dropped.
+  tokens_per_window: 16
+  token_len: 128
+  token_hop: 96
+
+  # Subjects: the validation subjects of the classification recipe form the
+  # `valid` split; all the others, its test subject included, are for
+  # pretraining. Of the validation windows only every `valid_every`-th is
+  # kept, so validation stays short.
+  valid_every: 20
+
+  # Files are read and preprocessed in this many processes.
+  build_workers: 16
+  # The scaled signal lies within [-1, 1] after the rejection, so it is
+  # stored as 16-bit PCM as it is, without a peak.
+  bit_depth: 16
+
+  # Under the output directory.
+  blob_subset: singlem
+  manifest_paths:
+    train: manifest/singlem/train.tsv
+    valid: manifest/singlem/valid.tsv
+
+dataset:
+  # One row per window of `$split`. Paths are relative to the output
+  # directory.
+  default_query: |
+    SELECT m.id,
+           a.path AS eeg_path, a.start_byte AS eeg_start,
+           a.end_byte - a.start_byte AS eeg_size
+    FROM read_csv('manifest/singlem/' || $split || '.tsv', delim = '\t',
+                  header = false,
+                  columns = {'id': 'VARCHAR', 'subject': 'INTEGER'}) AS m
+    JOIN read_parquet('omniio/eeg/openbmi/singlem/metadata.parquet') AS a
+      USING (id)
+    ORDER BY m.id
