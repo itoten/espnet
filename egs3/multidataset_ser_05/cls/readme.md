@@ -24,13 +24,19 @@ development and evaluation sets): prepare that recipe first.
     angry, sad, surprise, fear, disgust` (`label_text.py`'s default, the
     `token_list` order), and the distribution is their probability over the
     first token of each class name.
-- **Targets.** Hard (the top class) or soft (the combined distribution).
-  Soft targets train with the class-weighted cross entropy against the
-  distribution, which equals the usual loss for a one-hot target
-  (`ClsModel`, `label_prob`).
-- **Training.** Either (A) one run on the labeled and the pseudo-labeled
-  data together, or (B) a run on the pseudo-labeled data only, whose weights
-  then initialise a run on the labeled data (`MULTIDATASET_SER_05_INIT`).
+  - The pre-trained models behind the teachers (Whisper large-v3, HuBERT
+    Large, Gemma 4 31B instruct and gpt-oss-20b) are released under the
+    Apache 2.0 license, as their Hugging Face model cards state.
+- **Comparison.** Initial models train on the labeled data alone
+  (`labeled_only`). Final models train on the labeled data and the
+  pseudo-labeled set together (`joint`, hard labels: 206,952 clips, 538 h),
+  starting from the pre-trained encoder like the Initial models. Both are
+  trained with four encoders (Whisper large-v3 with LoRA, HuBERT Large,
+  WavLM Large, emotion2vec base) and seeds 0 to 4.
+- **Amount of pseudo-labeled data.** An additional comparison trains Final
+  Whisper models (seed 0) on smaller and larger pseudo-labeled sets, capped
+  at the count of `fear` (58,303 clips, 145 h) and of `happy` (703,975
+  clips, 1,894 h) instead of `sad`.
 
 ## Steps
 
@@ -89,13 +95,34 @@ up-sampling sampler. The class weights are counted on the hard labels, so
 every class needs at least one clip. The validation set and the development
 and evaluation sets are `multidataset_ser_04`'s.
 
-The four runs:
+The runs:
 
-| Run | Data setting | Initialisation |
-|---|---|---|
-| A-hard / A-soft | `joint`, `hard` / `soft` | the public HuBERT Large |
-| B-hard / B-soft, first run | `pseudo_only`, `hard` / `soft` | the public HuBERT Large |
-| B-hard / B-soft, second run | `labeled_only` | the first run's `valid.acc.ave_5best.pth` (`MULTIDATASET_SER_05_INIT`) |
+| Run | Data setting |
+|---|---|
+| Initial | `labeled_only` |
+| Final | `joint`, `hard`, the pseudo-labeled set of `--cap_class sad` |
+| Amount (Whisper, seed 0) | `joint`, `hard`, the sets of `--cap_class fear` and `happy` |
 
-The model, head, lr schedule and the other settings are
-`multidataset_ser_04`'s (see its readme).
+Every run trains with `conf/training_hubert_large.yaml` and these settings:
+
+- Head: Vox-Profile's (`MULTIDATASET_SER_05_HEAD=pointwise_conv`), on a
+  freshly initialised head and the pre-trained encoder.
+- Loss: class-weighted cross entropy, the weights counted on the run's
+  training set.
+- Optimiser: AdamW, weight decay 0.01, gradient clipping 1.0, bf16 mixed
+  precision.
+- Schedule: tri-stage (`conf/lr_schedule/tristage.yaml`: 10 % warm-up from
+  0.01 of the peak, 40 % hold, 50 % decay to 0.05 of the peak) over 20
+  epochs of the run's training set (`MULTIDATASET_SER_05_MAX_STEPS` from
+  `local/count_updates.py`).
+- Sampler: no corpus up-sampling (`MULTIDATASET_SER_05_SAMPLER=corpus_pow100`).
+- Weights: the average of the five checkpoints with the best `valid/acc`
+  (`valid.acc.ave_5best.pth`), validated every epoch.
+- Every update holds 20,160,000 samples (21 minutes of 16 kHz audio):
+
+| Encoder | `MULTIDATASET_SER_05_FRONTEND` | `MULTIDATASET_SER_05_AUGMENT` | Peak lr | GPUs | `batch_bins` per GPU | `max_batch_size` | Accumulation |
+|---|---|---|---|---|---|---|---|
+| Whisper large-v3 + LoRA | `whisper_large_v3_lora_wsn` | `specaug_whisper` | 1e-3 | 8 | 1,260,000 | 32 | 2 |
+| HuBERT Large | `hubert_large_ft` | `specaug_builtin` | 1e-4 | 1 | 20,160,000 | none | 1 |
+| WavLM Large | `wavlm_large_ft` | `specaug_builtin` | 1e-4 | 1 | 6,720,000 | none | 3 |
+| emotion2vec base | `emotion2vec_base_ft` | `specaug_emotion2vec` | 1e-4 | 1 | 10,080,000 | none | 2 |
