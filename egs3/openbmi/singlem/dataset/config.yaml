@@ -18,11 +18,11 @@ builder:
 
   # Preprocessing, in the order of the paper (Sec. III-A): band-pass,
   # power-line notch, resampling, rejection of high-amplitude samples, scaling.
-  # Filters are applied forwards and backwards (zero phase).
+  # The band-pass is a zero-phase FIR filter (MNE's defaults); the notch is
+  # applied forwards and backwards (zero phase).
   bandpass_hz:
     - 0.5
     - 50.0
-  bandpass_order: 4
   # OpenBMI was recorded in Korea, where the mains frequency is 60 Hz.
   line_freq_hz: 60.0
   notch_quality: 30.0

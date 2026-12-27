@@ -58,7 +58,7 @@ are choices:
 ## Data a recipe provides
 
 Each item is `{"eeg": float32 array of shape (time,)}`: one sequence of one channel,
-band-passed at 0.5-50 Hz, notch-filtered at the mains frequency, resampled to
+band-passed at 0.5-50 Hz (zero-phase FIR), notch-filtered at the mains frequency, resampled to
 128 Hz, with samples above 100 microvolts removed (no sequence crosses them),
 and scaled to microvolts times 1e-2. The dataset also returns each item's
 number of tokens from `get_item_lengths()` (for an `OmniIODataset`, a
