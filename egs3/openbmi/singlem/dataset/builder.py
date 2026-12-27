@@ -25,7 +25,11 @@ from egs3.openbmi.eegcls.dataset.source import (
     resolve_data_root,
 )
 from espnet3.components.data.omniio_dataset import dump_blob, is_blob_dumped
-from espnet3.systems.singlem.src.preprocess import cut_clean_pieces, preprocess_signal
+from espnet3.systems.singlem.src.preprocess import (
+    cut_clean_pieces,
+    preprocess_signal,
+    scale_piece,
+)
 from espnet3.utils.config_utils import load_config_with_defaults
 
 logger = logging.getLogger(__name__)
@@ -75,7 +79,6 @@ def read_file_pieces(args: tuple[str, dict]) -> dict[str, Any]:
 
     path, cfg = args
     subject, session, task = parse_relpath(path)
-    scale = np.float32(cfg["scale"])
     parts = list(cfg["parts"])
 
     pieces, rows, seen = [], [], set()
@@ -110,7 +113,7 @@ def read_file_pieces(args: tuple[str, dict]) -> dict[str, Any]:
             for ch in range(len(signal)):
                 covered = 0
                 for start, n_tokens, values in cut_clean_pieces(signal[ch], cfg):
-                    pieces.append(values.astype(np.float32) * scale)
+                    pieces.append(scale_piece(values, cfg))
                     rows.append(
                         {
                             "id": make_piece_id(

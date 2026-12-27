@@ -24,6 +24,7 @@ __all__ = [
     "cut_clean_pieces",
     "draw_sequence",
     "preprocess_signal",
+    "scale_piece",
     "sequence_samples",
 ]
 
@@ -159,6 +160,34 @@ def cut_clean_pieces(
         for first, last in zip(bounds[:-1], bounds[1:]):
             start = int(seg_start) + first
             yield start, n_tokens, channel[start : start + last - first - 1 + span]
+
+
+# First two 16-bit samples that spell "wvpk" and "OggS". libsndfile takes a WAV
+# item whose data starts so for another format and refuses to read it.
+_MARKERS = tuple(np.frombuffer(m, dtype="<i2").astype(int) for m in (b"wvpk", b"OggS"))
+
+
+def scale_piece(
+    piece: np.ndarray, settings: Mapping[str, Any] = DEFAULT_SETTINGS
+) -> np.ndarray:
+    """Scale a piece and make it safe to store as a 16-bit PCM WAV item.
+
+    Among millions of pieces some start, by chance, with two samples whose
+    bytes are the marker of another format. The first sample of such a piece
+    is lowered by 8 steps of the 16-bit scale (0.02 microvolts).
+
+    Args:
+        piece: ``(time,)``, in microvolts, within ``reject_uv``.
+        settings: Values as in :data:`DEFAULT_SETTINGS`.
+
+    Returns:
+        np.ndarray: The scaled piece, float32, a copy.
+    """
+    scaled = piece.astype(np.float32) * np.float32(settings["scale"])
+    for marker in _MARKERS:
+        if np.abs(scaled[:2] * 32768.0 - marker).max() < 2.0:
+            scaled[0] -= np.float32(8.0 / 32768.0)
+    return scaled
 
 
 def draw_sequence(

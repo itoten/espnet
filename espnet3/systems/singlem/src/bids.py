@@ -44,6 +44,7 @@ from espnet3.systems.singlem.src.preprocess import (
     cut_clean_pieces,
     draw_sequence,
     preprocess_signal,
+    scale_piece,
 )
 
 __all__ = ["BidsSingLEMBuilder", "BidsSingLEMDataset"]
@@ -164,7 +165,6 @@ def extract_pieces(args: tuple[str, str, Mapping[str, Any]]) -> dict[str, Any]:
 
     out = preprocess_signal(signal, rate, float(cfg["line_freq_hz"]), settings)
     target = int(settings["sample_rate"])
-    scale = np.float32(settings["scale"])
     pieces, rows = [], []
     kept = flat = 0
     for ch, name in enumerate(names):
@@ -176,7 +176,7 @@ def extract_pieces(args: tuple[str, str, Mapping[str, Any]]) -> dict[str, Any]:
             flat += last - first
         covered = 0
         for start, n_tokens, values in cut_clean_pieces(out[ch], settings):
-            pieces.append(values.astype(np.float32) * scale)
+            pieces.append(scale_piece(values, settings))
             uid = f"{stem}_{name}_{start:08d}"
             rows.append((uid, person, stem, name, start, n_tokens))
             # Pieces of a segment overlap: count each sample once.

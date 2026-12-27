@@ -22,6 +22,7 @@ from espnet3.systems.singlem.src.preprocess import (  # noqa: E402
     cut_clean_pieces,
     draw_sequence,
     preprocess_signal,
+    scale_piece,
     sequence_samples,
 )
 
@@ -229,3 +230,27 @@ def test_draw_sequence_reaches_both_ends():
     drawn = {int(draw_sequence(piece, 16, random=True)[0]) for _ in range(200)}
     assert drawn == {0, 1, 2, 3}
     assert draw_sequence(piece, 16, random=False)[0] == 0
+
+
+@pytest.mark.parametrize("marker", [b"wvpk", b"OggS"])
+def test_scale_piece_avoids_the_markers_of_other_formats(marker, tmp_path):
+    from espnet3.components.data.omniio_dataset import OmniIODataset, dump_blob
+
+    piece = np.zeros(400)
+    piece[:2] = np.frombuffer(marker, dtype="<i2") / 32768.0 * 100.0
+    dump_blob(
+        tmp_path / "blob",
+        "audio",
+        [(scale_piece(piece).reshape(-1, 1), 128)],
+        ["a"],
+        target_format="wav",
+        target_bit_depth=16,
+    )
+    data = OmniIODataset(
+        query="SELECT id, path AS eeg_path, start_byte AS eeg_start, "
+        "end_byte - start_byte AS eeg_size FROM read_parquet('blob/metadata.parquet')",
+        fields={"eeg": "audio"},
+        dump_root=tmp_path,
+    )
+    stored = np.asarray(data[0]["eeg"]).reshape(-1)
+    np.testing.assert_allclose(stored, piece * 0.01, atol=3e-4)
