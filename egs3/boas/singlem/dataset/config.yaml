@@ -1,0 +1,29 @@
+# Bitbrain Open Access Sleep dataset (OpenNeuro ds005555) for SingLEM pretraining.
+# The preprocessing is shared by every recipe:
+# `espnet3/systems/singlem/src/preprocess.py` and `bids.py`.
+builder:
+  corpus: boas
+  openneuro_id: ds005555
+  # Directory holding `ARCHIVES/`, the dataset as published.
+  source_env_var: BOAS
+  # Directory the sequences are written to; `<recipe>/data` when not set.
+  output_env_var: BOAS_OUTPUT
+  file_glob: "sub-*/eeg/*_eeg.edf"
+  # Mains frequency in Spain.
+  line_freq_hz: 50.0
+  # `channels.tsv` types the EOG, EMG and breathing signals as EEG too, so
+  # the EEG channels are named: two of the headband, six of the PSG. A
+  # recording holds one of the two groups.
+  channel_groups:
+    - - HB_1
+      - HB_2
+    - - PSG_F3
+      - PSG_F4
+      - PSG_C3
+      - PSG_C4
+      - PSG_O1
+      - PSG_O2
+  # One person may have several nights, each with its own participant id.
+  person_column: pid
+  # Recordings are preprocessed in this many processes.
+  build_workers: 16

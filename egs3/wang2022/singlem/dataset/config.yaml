@@ -1,0 +1,15 @@
+# Test-retest resting and cognitive state EEG (OpenNeuro ds004148) for SingLEM pretraining.
+# The preprocessing is shared by every recipe:
+# `espnet3/systems/singlem/src/preprocess.py` and `bids.py`.
+builder:
+  corpus: wang2022
+  openneuro_id: ds004148
+  # Directory holding `ARCHIVES/`, the dataset as published.
+  source_env_var: WANG2022
+  # Directory the sequences are written to; `<recipe>/data` when not set.
+  output_env_var: WANG2022_OUTPUT
+  file_glob: "sub-*/ses-*/eeg/*_eeg.vhdr"
+  # Mains frequency in China.
+  line_freq_hz: 50.0
+  # Recordings are preprocessed in this many processes.
+  build_workers: 16

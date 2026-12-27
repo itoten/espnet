@@ -1,0 +1,15 @@
+# Resting-state EEG before and after cognitive activity (OpenNeuro ds005385) for SingLEM pretraining.
+# The preprocessing is shared by every recipe:
+# `espnet3/systems/singlem/src/preprocess.py` and `bids.py`.
+builder:
+  corpus: getzmann2024
+  openneuro_id: ds005385
+  # Directory holding `ARCHIVES/`, the dataset as published.
+  source_env_var: GETZMANN2024
+  # Directory the sequences are written to; `<recipe>/data` when not set.
+  output_env_var: GETZMANN2024_OUTPUT
+  file_glob: "sub-*/ses-*/eeg/*_eeg.edf"
+  # Mains frequency in Germany.
+  line_freq_hz: 50.0
+  # Recordings are preprocessed in this many processes.
+  build_workers: 16

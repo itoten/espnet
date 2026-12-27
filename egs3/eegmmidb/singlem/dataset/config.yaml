@@ -1,0 +1,15 @@
+# EEG Motor Movement/Imagery Dataset (OpenNeuro ds004362) for SingLEM pretraining.
+# The preprocessing is shared by every recipe:
+# `espnet3/systems/singlem/src/preprocess.py` and `bids.py`.
+builder:
+  corpus: eegmmidb
+  openneuro_id: ds004362
+  # Directory holding `ARCHIVES/`, the dataset as published.
+  source_env_var: EEGMMIDB
+  # Directory the sequences are written to; `<recipe>/data` when not set.
+  output_env_var: EEGMMIDB_OUTPUT
+  file_glob: "sub-*/eeg/*_eeg.set"
+  # Mains frequency in the United States.
+  line_freq_hz: 60.0
+  # Recordings are preprocessed in this many processes.
+  build_workers: 16

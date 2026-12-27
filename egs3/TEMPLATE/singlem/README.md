@@ -64,3 +64,18 @@ and scaled to microvolts times 1e-2. The dataset also returns each item's
 number of tokens from `get_item_lengths()` (for an `OmniIODataset`, a
 `length` column in its query), for the batch sampler. See
 `egs3/openbmi/singlem` for an example.
+
+## Recipes on BIDS datasets
+
+`src/preprocess.py` holds the preprocessing above and `src/bids.py` a builder
+and a dataset for any BIDS dataset in EDF, EEGLAB or BrainVision format, read
+with [MNE-Python](https://mne.tools). A recipe adds a `config.yaml` and two
+subclasses; see `egs3/eegmmidb/singlem`. The band-pass is MNE's default
+zero-phase FIR design; the paper says zero-phase FIR and gives only the band.
+
+One step is not in the paper: a stretch of at least 1 second in which a
+channel's value does not change at all is cut out like a high-amplitude sample.
+It carries no signal (the device was off, or the file was padded), and the
+amplitude threshold does not catch it.
+
+`egs3/multidataset_eeg_01/singlem` trains on several datasets together.
