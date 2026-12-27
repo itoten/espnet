@@ -14,8 +14,9 @@
 # - `create_dataset`: uses `create_dataset` and `dataset`
 # - `train`: uses most fields in this file
 #
-# Every item is a single-channel window of the same length, so batches are
-# made by a plain PyTorch DataLoader: no `collect_stats` and no shape files.
+# Items are single-channel token sequences of 2 to 16 tokens. Batches of one
+# length are made by a plain PyTorch DataLoader with `SameLengthBatchSampler`:
+# no `collect_stats` and no shape files.
 
 ##########################################################
 #                  SYSTEM AND PATH SETTING               #
@@ -42,7 +43,7 @@ create_dataset:
 ##########################################################
 #                    DATASET DEFINITION                  #
 ##########################################################
-# Each item is `{"eeg": float32 array of shape (window,)}`: one window of one
+# Each item is `{"eeg": float32 array of shape (time,)}`: one sequence of one
 # channel at 128 Hz, in microvolts times 1e-2. No preprocessor is applied.
 dataset:
   _target_: espnet3.components.data.data_organizer.DataOrganizer
@@ -110,22 +111,30 @@ parallel:
 ##########################################################
 #                   DATALOADER SETTING                   #
 ##########################################################
-# A batch of 1024 windows, as in the paper. With several devices this is the
-# batch of each device; divide it to keep the paper's global batch.
+# A batch of 1024 sequences, as in the paper. Sequences differ in length
+# but a batch holds one length (Sec. III-E), so batches are made by
+# `SameLengthBatchSampler` from the lengths the dataset reports. Each
+# length's last partial batch is kept: the short lengths are rare and would
+# otherwise be dropped whole. With several devices this is the batch of each
+# device; divide it to keep the paper's global batch.
 dataloader:
   collate_fn:
     _target_: espnet2.train.collate_fn.CommonCollateFn
     int_pad_value: -1
   train:
     iter_factory:
+    batch_sampler:
+      _target_: espnet3.systems.singlem.src.sampler.SameLengthBatchSampler
     batch_size: 1024
     shuffle: true
-    drop_last: true
+    drop_last: false
     num_workers: 8
     pin_memory: true
     persistent_workers: true
   valid:
     iter_factory:
+    batch_sampler:
+      _target_: espnet3.systems.singlem.src.sampler.SameLengthBatchSampler
     batch_size: ${dataloader.train.batch_size}
     shuffle: false
     drop_last: false

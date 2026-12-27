@@ -8,24 +8,30 @@ Biomedical and Health Informatics, 2026
 
 ## What the system does
 
-SingLEM encodes one EEG channel at a time. A window of one channel at 128 Hz
-is cut into 1-second tokens (128 samples) that start every 96 samples; half
+SingLEM encodes one EEG channel at a time. A sequence of one channel at
+128 Hz is cut into 1-second tokens (128 samples) that start every 96 samples; half
 of the token embeddings are masked, and the model reconstructs every token,
 masked or not.
 
 | stage | what it does |
 |---|---|
-| `create_dataset` | The recipe's `DatasetBuilder` writes single-channel windows (an omniio blob and one manifest per split). |
+| `create_dataset` | The recipe's `DatasetBuilder` writes single-channel token sequences (an omniio blob and one manifest per split). |
 | `train` | Fits `SingLEMPretrainModel`. |
 
-Every window has the same length, so batches come from a plain PyTorch
-`DataLoader`; there is no `collect_stats` stage.
+Sequences hold 2 to 16 tokens. As in the paper (Sec. III-E), the length
+varies between batches but not within one: `SameLengthBatchSampler`
+(`src/sampler.py`) groups the items by the lengths the dataset reports, under
+a plain PyTorch `DataLoader`; there is no `collect_stats` stage. ESPnet's own
+samplers sort by length but fill batches across lengths, and the official
+network has no padding mask, so they cannot be used.
 
 ## Code
 
 - `espnet3/systems/singlem/src/model.py`: the official network, copied
   unchanged from the authors' repository (MIT licence; the header records
   the commit).
+- `espnet3/systems/singlem/src/sampler.py`: batches of sequences of one
+  length.
 - `espnet3/systems/singlem/src/pretrain_model.py`: tokenisation and the
   pretraining loss, which the official repository does not publish. It follows
   Sec. III-D of the paper: a Huber loss over the masked tokens, a Huber loss
@@ -45,14 +51,16 @@ are choices:
 | Huber threshold | 1.0 (the PyTorch default) |
 | 13-50 Hz filter | zero-phase FFT mask over each token (1 Hz bins at 128 Hz) |
 | reduction of the band error of a token | sum over its samples (the squared norm) |
-| sequence length | 16 tokens in every batch (the official `max_seq_len`) |
+| sequence lengths | each clean segment cut into 16-token sequences from its start, the rest kept if it has at least 2 tokens (the paper says only that lengths vary between batches) |
 | learning-rate schedule | cosine over epochs, no warm-up |
 | gradient clipping | 1.0 |
 
 ## Data a recipe provides
 
-Each item is `{"eeg": float32 array of shape (window,)}`: one channel,
+Each item is `{"eeg": float32 array of shape (time,)}`: one sequence of one channel,
 band-passed at 0.5-50 Hz, notch-filtered at the mains frequency, resampled to
-128 Hz, with samples above 100 microvolts removed (no window crosses them),
-and scaled to microvolts times 1e-2. See `egs3/openbmi/singlem` for an
-example.
+128 Hz, with samples above 100 microvolts removed (no sequence crosses them),
+and scaled to microvolts times 1e-2. The dataset also returns each item's
+number of tokens from `get_item_lengths()` (for an `OmniIODataset`, a
+`length` column in its query), for the batch sampler. See
+`egs3/openbmi/singlem` for an example.

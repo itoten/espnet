@@ -31,19 +31,23 @@ period repeated in the same file is read once). Each signal is
 2. notch-filtered at 60 Hz, the mains frequency where OpenBMI was recorded,
 3. resampled from 1000 Hz to 128 Hz,
 4. split, channel by channel, at every sample above 100 microvolts, and
-5. cut into back-to-back windows of 1568 samples (16 tokens, 12.25 s) inside
-   each clean segment, then multiplied by 1e-2.
+5. cut, inside each clean segment, into sequences of consecutive tokens
+   (128 samples every 96 samples): from the start of the segment, groups of
+   16 tokens (1568 samples, 12.25 s), then one shorter sequence of the rest
+   if it holds at least 2 tokens; then multiplied by 1e-2.
 
-The windows go into one omniio blob,
-`omniio/eeg/openbmi/singlem/`, with `windows.parquet` recording the subject,
-session, task, phase, part, channel and start of each window. The output
+The sequences go into one omniio blob,
+`omniio/eeg/openbmi/singlem/`, with `sequences.parquet` recording the
+subject, session, task, phase, part, channel, start and number of tokens of
+each sequence; the manifests carry the number of tokens, which batches are
+grouped by. The output
 directory is `$OPENBMI_OUTPUT`, else `data/`.
 
 ### Split
 
 The nine validation subjects of the classification recipe
 (`valid_subjects` in its `dataset/config.yaml`) form `valid`, of which every
-20th window is kept; the other 45 subjects form `train`.
+20th sequence is kept; the other 45 subjects form `train`.
 
 ## Training
 
@@ -55,7 +59,7 @@ python run.py --stages train --training_config conf/training.yaml
 ```
 
 `create_dataset` reads the files in 16 processes (`build_workers` in
-`dataset/config.yaml`) and holds every window in memory before writing the
+`dataset/config.yaml`) and holds every sequence in memory before writing the
 blob. Run it once, before `train`, so that the processes of a multi-GPU run do
 not repeat it.
 

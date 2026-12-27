@@ -1,4 +1,4 @@
-"""OpenBMI single-channel windows for SingLEM, read from the omniio blob."""
+"""OpenBMI single-channel token sequences for SingLEM, read from the omniio blob."""
 
 from __future__ import annotations
 
@@ -16,10 +16,13 @@ _RECIPE_ROOT = Path(__file__).resolve().parents[1]
 
 
 class OpenBMISingLEMDataset(OmniIODataset):
-    """OpenBMI windows as ``{"eeg"}`` samples.
+    """OpenBMI token sequences as ``{"eeg"}`` samples.
 
-    ``eeg`` is one window of one channel, shape ``(time,)``, float32, at
-    128 Hz in microvolts times 1e-2 (see ``dataset/config.yaml``).
+    ``eeg`` is one sequence of one channel, shape ``(time,)``, float32, at
+    128 Hz in microvolts times 1e-2 (see ``dataset/config.yaml``). Sequences
+    hold 2 to 16 tokens; ``get_item_lengths()`` returns each one's number of
+    tokens, from which ``SameLengthBatchSampler`` makes batches of one
+    length.
 
     The blob and manifests must already exist: run the ``create_dataset``
     stage first. This class never builds them, so that the processes of a
@@ -35,12 +38,14 @@ class OpenBMISingLEMDataset(OmniIODataset):
     Raises:
         ValueError: If ``split`` is unknown.
         FileNotFoundError: If the manifest for ``split`` does not exist.
-        ValueError: If the manifest lists no window.
+        ValueError: If the manifest lists no sequence.
 
     Examples:
         >>> dataset = OpenBMISingLEMDataset(split="valid")  # doctest: +SKIP
         >>> dataset[0]["eeg"].shape  # doctest: +SKIP
         (1568,)
+        >>> int(dataset.get_item_lengths()[0])  # doctest: +SKIP
+        16
     """
 
     config: dict = load_config()
@@ -69,7 +74,7 @@ class OpenBMISingLEMDataset(OmniIODataset):
                 "Run the `create_dataset` stage first."
             )
         if manifest_path.stat().st_size == 0:
-            raise ValueError(f"Manifest lists no window: {manifest_path}")
+            raise ValueError(f"Manifest lists no sequence: {manifest_path}")
 
         super().__init__(
             query=query or str(self.config["dataset"]["default_query"]),
@@ -80,6 +85,6 @@ class OpenBMISingLEMDataset(OmniIODataset):
         self.fields = (Field("eeg", "audio", channels=None),)
 
     def __getitem__(self, idx: int) -> dict[str, Any]:
-        """Return one window as a flat float32 array."""
+        """Return one sequence as a flat float32 array."""
         item = super().__getitem__(idx)
         return {"eeg": np.asarray(item["eeg"], dtype=np.float32).reshape(-1)}
