@@ -27,7 +27,8 @@ From each `EEG_<TASK>_{train,test}` struct the builder reads the continuous
 recording `x` and the resting periods `pre_rest` and `post_rest` (a resting
 period repeated in the same file is read once). Each signal is
 
-1. band-pass filtered at 0.5-50 Hz (4th-order Butterworth, zero phase),
+1. band-pass filtered at 0.5-50 Hz (zero-phase FIR with the defaults of
+   `mne.filter.filter_data`; the builder needs `mne`),
 2. notch-filtered at 60 Hz, the mains frequency where OpenBMI was recorded,
 3. resampled from 1000 Hz to 128 Hz,
 4. split, channel by channel, at every sample above 100 microvolts, and

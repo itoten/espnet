@@ -66,13 +66,22 @@ def preprocess_signal(signal: np.ndarray, rate: int, cfg: dict) -> np.ndarray:
         microvolts, as float64. Scaling is left to
         :func:`cut_clean_sequences`, which rejects in microvolts first.
     """
-    from scipy.signal import butter, filtfilt, iirnotch, resample_poly, sosfiltfilt
+    from mne.filter import filter_data
+    from scipy.signal import filtfilt, iirnotch, resample_poly
 
+    # Zero-phase FIR band-pass, as in the paper; MNE's default transition
+    # bands and filter length. MNE takes (channels, time) in float64.
     low, high = (float(edge) for edge in cfg["bandpass_hz"])
-    sos = butter(
-        int(cfg["bandpass_order"]), [low, high], btype="bandpass", fs=rate, output="sos"
-    )
-    signal = sosfiltfilt(sos, signal, axis=0)
+    signal = filter_data(
+        np.ascontiguousarray(signal.T, dtype=np.float64),
+        float(rate),
+        low,
+        high,
+        method="fir",
+        phase="zero",
+        fir_design="firwin",
+        verbose="error",
+    ).T
 
     line = float(cfg["line_freq_hz"])
     if line < rate / 2:
