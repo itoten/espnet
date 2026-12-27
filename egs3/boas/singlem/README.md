@@ -19,8 +19,8 @@ aws s3 sync --no-sign-request s3://openneuro.org/ds005555 <dir>/ARCHIVES \
 
 `create_dataset` reads every recording in place, applies the shared
 preprocessing (`egs3/TEMPLATE/singlem/README.md`; mains frequency 50 Hz) and
-writes the sequences to `$BOAS_OUTPUT`, else `data/`. Every 20th person is
-held out as `valid`, of which every 20th sequence is kept.
+writes the pieces of clean signal to `$BOAS_OUTPUT`, else `data/`. Every 20th person is
+held out as `valid`, of which every 20th piece is kept.
 
 The EEG channels are taken by name, because `channels.tsv` types the EOG, EMG
 and breathing signals as EEG too. The split is by person (`pid` in

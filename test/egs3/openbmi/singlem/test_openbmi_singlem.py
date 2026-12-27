@@ -11,14 +11,14 @@ pytest.importorskip("duckdb")
 
 from egs3.openbmi.eegcls.dataset.source import make_source_relpath  # noqa: E402
 from egs3.openbmi.singlem.dataset import Dataset, DatasetBuilder  # noqa: E402
-from egs3.openbmi.singlem.dataset.builder import (  # noqa: E402
-    cut_clean_sequences,
-    load_config,
-    make_sequence_id,
-    max_sequence_samples,
+from egs3.openbmi.singlem.dataset.builder import (
+    load_config,  # noqa: E402
+    make_piece_id,
     parse_relpath,
+    read_file_pieces,
+)
+from espnet3.systems.singlem.src.preprocess import (  # noqa: E402
     preprocess_signal,
-    read_file_sequences,
     sequence_samples,
 )
 
@@ -48,39 +48,12 @@ def _write_task_file(path: Path, task: str, seconds: float, seed: int) -> None:
     savemat(str(path), structs)
 
 
-def test_longest_sequence_is_sixteen_tokens():
-    assert max_sequence_samples(_CFG) == 15 * 96 + 128 == 1568
-    assert sequence_samples(6, _CFG) == 5 * 96 + 128
-
-
-def test_cut_clean_sequences_never_crosses_a_rejected_sample():
-    cfg = {"token_len": 4, "token_hop": 3, "max_tokens": 3, "min_tokens": 2}
-    channel = np.zeros(40)
-    channel[[20, 25]] = 150.0
-    out = [(s, n, len(v)) for s, n, v in cut_clean_sequences(channel, 100.0, cfg)]
-    # Segment 0-19: 6 tokens = 3 + 3; segment 21-24: 1 token, too short;
-    # segment 26-39: 4 tokens = 3 + 1, the single token is dropped.
-    assert out == [(0, 3, 10), (9, 3, 10), (26, 3, 10)]
-    for start, _, size in out:
-        assert not (start <= 20 < start + size or start <= 25 < start + size)
-
-
-def test_cut_clean_sequences_keeps_the_rest_of_a_segment():
-    cfg = {"token_len": 4, "token_hop": 3, "max_tokens": 3, "min_tokens": 2}
-    out = [(s, n) for s, n, _ in cut_clean_sequences(np.zeros(19), 100.0, cfg)]
-    # (19 - 4) // 3 + 1 = 6 tokens: two full sequences.
-    assert out == [(0, 3), (9, 3)]
-    out = [(s, n) for s, n, _ in cut_clean_sequences(np.zeros(25), 100.0, cfg)]
-    # (25 - 4) // 3 + 1 = 8 tokens: 3 + 3 + 2.
-    assert out == [(0, 3), (9, 3), (18, 2)]
-
-
 def test_preprocess_keeps_alpha_and_removes_mains():
     seconds = 60
     t = np.arange(seconds * _RATE) / _RATE
     alpha = 20.0 * np.sin(2 * np.pi * 10 * t)
     mains = 20.0 * np.sin(2 * np.pi * 60 * t)
-    out = preprocess_signal(np.stack([alpha, mains], axis=1), _RATE, _CFG)
+    out = preprocess_signal(np.stack([alpha, mains]), _RATE, 60.0, _CFG).T
     assert out.shape == (seconds * 128, 2)
     # Amplitude at 10 Hz and 60 Hz, away from the edges (1 Hz bins).
     middle = out[10 * 128 : 50 * 128]
@@ -96,26 +69,24 @@ def test_ids_and_paths():
         2,
         "SSVEP",
     )
-    assert make_sequence_id(7, 2, "MI", "test", "x", 5, 12544) == (
+    assert make_piece_id(7, 2, "MI", "test", "x", 5, 12544) == (
         "s07_sess2_MI_test_x_ch05_0012544"
     )
 
 
-def test_read_file_sequences_scales_and_skips_repeated_rest(tmp_path):
+def test_read_file_pieces_scales_and_skips_repeated_rest(tmp_path):
     path = tmp_path / make_source_relpath(1, 1, "_EEG_MI.mat")
     _write_task_file(path, "MI", seconds=30, seed=0)
-    result = read_file_sequences((str(path), _CFG))
+    result = read_file_pieces((str(path), _CFG))
     # pre_rest and post_rest of the test phase repeat the train phase's.
     assert result["skipped_parts"] == 2
     assert result["channels"] == ["C0", "C1"]
-    for seq, row in zip(result["sequences"], result["rows"]):
+    for seq, row in zip(result["pieces"], result["rows"]):
         assert seq.dtype == np.float32
         assert 2 <= row["n_tokens"] <= 16
-        assert seq.shape == (sequence_samples(row["n_tokens"], _CFG),)
-    # Not every sequence is full: the rest of each segment is kept too.
-    assert {row["n_tokens"] for row in result["rows"]} - {16}
+        assert len(seq) >= sequence_samples(row["n_tokens"], _CFG)
     # 1e-2 scaling after rejecting > 100 uV keeps every value within [-1, 1].
-    assert max(np.abs(w).max() for w in result["sequences"]) <= 1.0
+    assert max(np.abs(w).max() for w in result["pieces"]) <= 1.0
     assert len({row["id"] for row in result["rows"]}) == len(result["rows"])
     assert {row["part"] for row in result["rows"]} == {"x", "pre_rest", "post_rest"}
 
@@ -152,15 +123,19 @@ def test_build_writes_a_blob_the_dataset_reads(tmp_path, monkeypatch):
         Dataset(split="valid", recipe_dir=tmp_path)
 
     # The blob holds the scaled signal itself, to 16-bit precision.
-    rows = read_file_sequences(
+    rows = read_file_pieces(
         (str(archives / make_source_relpath(1, 1, "_EEG_ERP.mat")), _CFG)
     )
-    first = sorted(zip((r["id"] for r in rows["rows"]), rows["sequences"]))[0]
+    first = sorted(zip((r["id"] for r in rows["rows"]), rows["pieces"]))[0]
     ids = [
         line.split("\t")[0]
         for line in (output / "manifest/singlem/train.tsv").read_text().splitlines()
     ]
-    np.testing.assert_allclose(train[ids.index(first[0])]["eeg"], first[1], atol=1e-4)
+    item = train[ids.index(first[0])]["eeg"]
+    assert any(
+        np.abs(first[1][k : k + len(item)] - item).max() < 1e-4
+        for k in range(len(first[1]) - len(item) + 1)
+    )
 
 
 def test_unknown_split_is_rejected(tmp_path, monkeypatch):

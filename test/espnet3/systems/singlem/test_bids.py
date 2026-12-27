@@ -9,16 +9,18 @@ pytest.importorskip("mne")
 pytest.importorskip("omniio")
 pytest.importorskip("duckdb")
 
-from espnet3.systems.singlem.src.bids import (
-    BidsSingLEMBuilder,  # noqa: E402
+from espnet3.systems.singlem.src.bids import (  # noqa: E402, I001
+    BidsSingLEMBuilder,
     BidsSingLEMDataset,
-    extract_sequences,
+    extract_pieces,
     find_flat_runs,
     pick_valid_persons,
     select_channels,
 )
 from espnet3.systems.singlem.src.preprocess import (  # noqa: E402
     DEFAULT_SETTINGS,
+    cut_clean_pieces,
+    draw_sequence,
     preprocess_signal,
     sequence_samples,
 )
@@ -107,11 +109,11 @@ def test_extract_takes_only_eeg_and_skips_flat_and_loud_parts(tmp_path):
     names = ["Cz", "EOG", "Pz"]
     write_brainvision(tmp_path / "sub-01_task-a", signal, names, ["EEG", "EOG", "EEG"])
     path = str(tmp_path / "sub-01_task-a_eeg.vhdr")
-    result = extract_sequences((path, "sub-01", CFG))
+    result = extract_pieces((path, "sub-01", CFG))
     assert {row[3] for row in result["rows"]} == {"Cz"}
-    for values, row in zip(result["sequences"], result["rows"]):
+    for values, row in zip(result["pieces"], result["rows"]):
         assert values.dtype == np.float32 and np.abs(values).max() <= 1.0
-        assert len(values) == sequence_samples(row[5], DEFAULT_SETTINGS)
+        assert len(values) >= sequence_samples(row[5], DEFAULT_SETTINGS)
         start, end = row[4], row[4] + len(values)
         assert end <= 20 * 128 or start >= 40 * 128
     assert result["flat"] == pytest.approx((20 + 60) * 128, abs=3)
@@ -121,10 +123,10 @@ def test_channel_groups_pick_the_one_a_recording_holds(tmp_path):
     write_brainvision(tmp_path / "sub-01_task-a", noise(3, 20), ["P1", "P2", "EMG"])
     path = str(tmp_path / "sub-01_task-a_eeg.vhdr")
     cfg = {**CFG, "channel_groups": [["H1", "H2"], ["P1", "P2", "P3"]]}
-    rows = extract_sequences((path, "sub-01", cfg))["rows"]
+    rows = extract_pieces((path, "sub-01", cfg))["rows"]
     assert {row[3] for row in rows} == {"P1", "P2"}
     with pytest.raises(ValueError, match="0 channel groups"):
-        extract_sequences((path, "sub-01", {**cfg, "channel_groups": [["H1"]]}))
+        extract_pieces((path, "sub-01", {**cfg, "channel_groups": [["H1"]]}))
 
 
 def test_build_splits_by_person_and_the_dataset_reads_it(tmp_path, monkeypatch):
@@ -177,13 +179,25 @@ def test_build_splits_by_person_and_the_dataset_reads_it(tmp_path, monkeypatch):
     first = sorted(
         zip(
             *[
-                extract_sequences((str(builder.list_recordings()[0]), "", CFG))[k]
-                for k in ("rows", "sequences")
+                extract_pieces((str(builder.list_recordings()[0]), "", CFG))[k]
+                for k in ("rows", "pieces")
             ]
         ),
         key=lambda pair: pair[0][0],
     )[0]
-    np.testing.assert_allclose(item, first[1], atol=1e-4)
+    # The item is some stretch of the stored piece, a new one each time.
+    starts = set()
+    for _ in range(20):
+        item = train[0]["eeg"]
+        errors = [
+            np.abs(first[1][k : k + len(item)] - item).max()
+            for k in range(len(first[1]) - len(item) + 1)
+        ]
+        assert min(errors) < 1e-4
+        starts.add(int(np.argmin(errors)))
+    assert len(starts) > 5
+    valid = Data(split="valid")
+    np.testing.assert_array_equal(valid[0]["eeg"], valid[0]["eeg"])
     with pytest.raises(ValueError, match="Unknown split"):
         Data(split="test")
 
@@ -191,3 +205,27 @@ def test_build_splits_by_person_and_the_dataset_reads_it(tmp_path, monkeypatch):
 def test_pick_valid_persons_ignores_repeats():
     people = [f"{i:03d}" for i in range(60)]
     assert pick_valid_persons(people * 2) == {"010", "030", "050"}
+
+
+def test_pieces_cover_every_start_of_a_segment_once():
+    cfg = {**DEFAULT_SETTINGS}
+    channel = np.arange(40000) % 90 * 1.0
+    channel[[9000, 9100, 9500]] = 500.0
+    starts, segments = [], [(0, 9000), (9101, 9500), (9501, 40000)]
+    for start, n_tokens, values in cut_clean_pieces(channel, cfg):
+        span = sequence_samples(n_tokens, cfg)
+        np.testing.assert_array_equal(values, channel[start : start + len(values)])
+        starts += [(start + k, n_tokens) for k in range(len(values) - span + 1)]
+    expected = []
+    for (first, last), n_tokens in zip(segments, (16, 3, 16)):
+        span = sequence_samples(n_tokens, cfg)
+        expected += [(k, n_tokens) for k in range(first, last - span + 1)]
+    # 9001-9099 is shorter than two tokens.
+    assert starts == expected
+
+
+def test_draw_sequence_reaches_both_ends():
+    piece = np.arange(1568 + 3)
+    drawn = {int(draw_sequence(piece, 16, random=True)[0]) for _ in range(200)}
+    assert drawn == {0, 1, 2, 3}
+    assert draw_sequence(piece, 16, random=False)[0] == 0

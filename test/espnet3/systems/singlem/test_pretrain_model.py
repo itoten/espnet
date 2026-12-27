@@ -98,3 +98,15 @@ def test_mixed_window_lengths_are_rejected():
     model = _model()
     with pytest.raises(ValueError, match="one length"):
         model(torch.zeros(2, _WINDOW), torch.tensor([_WINDOW, _WINDOW - 1]))
+
+
+def test_huber_reduction_sum_is_token_len_times_the_mean():
+    tokens, recons = torch.randn(2, 4, 128), torch.zeros(2, 4, 128)
+    mask_idx = torch.tensor([[0, 1], [2, 3]])
+    mean = _model().compute_losses(tokens, recons, mask_idx)
+    total = _model(huber_reduction="sum").compute_losses(tokens, recons, mask_idx)
+    for name in ("masked", "unmasked"):
+        assert total[name].item() == pytest.approx(128 * mean[name].item(), rel=1e-4)
+    assert total["band"].item() == pytest.approx(mean["band"].item())
+    with pytest.raises(ValueError, match="huber_reduction"):
+        _model(huber_reduction="max")

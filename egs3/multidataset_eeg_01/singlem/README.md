@@ -12,7 +12,7 @@ recipes, and `DataOrganizer` joins them.
 | `egs3/eegmmidb/singlem` | motor execution and imagery | 109 | 64 |
 | `egs3/boas/singlem` | sleep | 100 | 2 and 6 |
 
-Every sequence counts once, whatever its dataset; the paper does not say how
+Every piece counts once an epoch, whatever its dataset; the paper does not say how
 its datasets were mixed.
 
 ## Usage

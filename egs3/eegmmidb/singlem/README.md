@@ -19,8 +19,8 @@ aws s3 sync --no-sign-request s3://openneuro.org/ds004362 <dir>/ARCHIVES \
 
 `create_dataset` reads every recording in place, applies the shared
 preprocessing (`egs3/TEMPLATE/singlem/README.md`; mains frequency 60 Hz) and
-writes the sequences to `$EEGMMIDB_OUTPUT`, else `data/`. Every 20th person is
-held out as `valid`, of which every 20th sequence is kept.
+writes the pieces of clean signal to `$EEGMMIDB_OUTPUT`, else `data/`. Every 20th person is
+held out as `valid`, of which every 20th piece is kept.
 
 ## Training
 

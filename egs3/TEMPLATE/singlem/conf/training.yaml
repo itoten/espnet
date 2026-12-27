@@ -69,6 +69,7 @@ model:
   unmasked_weight: 1.0
   band_weight: 1.0
   huber_delta: 1.0
+  huber_reduction: mean
   band_hz:
     - 13.0
     - 50.0

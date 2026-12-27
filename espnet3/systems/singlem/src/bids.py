@@ -41,7 +41,8 @@ from espnet3.components.data.omniio_dataset import (
 from espnet3.contract import Field
 from espnet3.systems.singlem.src.preprocess import (
     DEFAULT_SETTINGS,
-    cut_clean_sequences,
+    cut_clean_pieces,
+    draw_sequence,
     preprocess_signal,
 )
 
@@ -51,13 +52,13 @@ logger = logging.getLogger(__name__)
 
 SPLITS = ("train", "valid")
 # One person in VALID_PERSON_EVERY is held out for validation, and one in
-# VALID_SEQUENCE_EVERY of their sequences is kept, so validation stays short.
+# VALID_PIECE_EVERY of their pieces is kept, so validation stays short.
 VALID_PERSON_EVERY = 20
-VALID_SEQUENCE_EVERY = 20
+VALID_PIECE_EVERY = 20
 # A recording whose value does not change at all for this long carries no
 # signal (device off, padding); the amplitude threshold does not catch it.
 FLAT_SECONDS = 1.0
-# Recordings whose sequences are held in memory before they are written.
+# Recordings whose pieces are held in memory before they are written.
 FILES_PER_WRITE = 200
 COLUMNS = ("id", "person", "recording", "channel", "start", "n_tokens")
 
@@ -124,15 +125,15 @@ def read_recording(path: Path):
     return readers[path.suffix](path, preload=False, verbose="ERROR")
 
 
-def extract_sequences(args: tuple[str, str, Mapping[str, Any]]) -> dict[str, Any]:
-    """Read one recording and return its token sequences.
+def extract_pieces(args: tuple[str, str, Mapping[str, Any]]) -> dict[str, Any]:
+    """Read one recording and return the pieces sequences are drawn from.
 
     Args:
         args: ``(path, person, cfg)``; a tuple so that a process pool can map
             it. ``cfg`` is the recipe's ``builder`` section.
 
     Returns:
-        dict: ``sequences`` (float32 arrays, scaled), ``rows`` (tuples in the
+        dict: ``pieces`` (float32 arrays, scaled), ``rows`` (tuples in the
         order of :data:`COLUMNS`), and counters ``samples`` and ``kept``
         (128 Hz samples, all channels; ``kept`` counts each once),
         ``flat`` (samples without signal), ``boundaries`` (discontinuities
@@ -162,9 +163,9 @@ def extract_sequences(args: tuple[str, str, Mapping[str, Any]]) -> dict[str, Any
     boundaries = sum("boundary" in str(d).lower() for d in raw.annotations.description)
 
     out = preprocess_signal(signal, rate, float(cfg["line_freq_hz"]), settings)
-    target, hop = int(settings["sample_rate"]), int(settings["token_hop"])
+    target = int(settings["sample_rate"])
     scale = np.float32(settings["scale"])
-    sequences, rows = [], []
+    pieces, rows = [], []
     kept = flat = 0
     for ch, name in enumerate(names):
         for start, end in find_flat_runs(signal[ch], int(FLAT_SECONDS * rate)):
@@ -173,13 +174,16 @@ def extract_sequences(args: tuple[str, str, Mapping[str, Any]]) -> dict[str, Any
             # Above any threshold: cut out like a high-amplitude sample.
             out[ch, first:last] = np.inf
             flat += last - first
-        for start, n_tokens, values in cut_clean_sequences(out[ch], settings):
-            sequences.append(values.astype(np.float32) * scale)
+        covered = 0
+        for start, n_tokens, values in cut_clean_pieces(out[ch], settings):
+            pieces.append(values.astype(np.float32) * scale)
             uid = f"{stem}_{name}_{start:08d}"
             rows.append((uid, person, stem, name, start, n_tokens))
-            kept += n_tokens * hop
+            # Pieces of a segment overlap: count each sample once.
+            kept += start + len(values) - max(start, covered)
+            covered = start + len(values)
     return {
-        "sequences": sequences,
+        "pieces": pieces,
         "rows": rows,
         "samples": int(out.size),
         "kept": kept,
@@ -214,10 +218,11 @@ def make_blob_relpath(cfg: Mapping[str, Any]) -> str:
 
 
 class BidsSingLEMBuilder(DatasetBuilder):
-    """Cut the recordings of a BIDS dataset into SingLEM token sequences.
+    """Cut the recordings of a BIDS dataset for SingLEM pretraining.
 
-    ``build`` writes one omniio blob of single-channel sequences, a table of
-    where each comes from (``sequences.parquet``) and one manifest per split.
+    ``build`` writes one omniio blob of single-channel pieces of clean
+    segments (see ``cut_clean_pieces``), a table of where each comes from
+    (``pieces.parquet``) and one manifest per split.
     The split is by person.
 
     Class attributes set by a recipe:
@@ -268,7 +273,7 @@ class BidsSingLEMBuilder(DatasetBuilder):
         blob_dir = root / make_blob_relpath(self.cfg)
         return (
             is_blob_dumped(blob_dir)
-            and (blob_dir / "sequences.parquet").is_file()
+            and (blob_dir / "pieces.parquet").is_file()
             and all((root / f"manifest/singlem/{s}.tsv").is_file() for s in SPLITS)
         )
 
@@ -283,9 +288,9 @@ class BidsSingLEMBuilder(DatasetBuilder):
         return [persons[s] if column else s for s in subjects]
 
     def build(self, num_workers: int | None = None, **_kwargs) -> None:
-        """Preprocess every recording and write the sequences.
+        """Preprocess every recording and write the pieces.
 
-        A run that was interrupted continues: sequences already in the blob
+        A run that was interrupted continues: pieces already in the blob
         are not written again.
 
         Args:
@@ -313,10 +318,10 @@ class BidsSingLEMBuilder(DatasetBuilder):
         jobs = [(str(p), who, dict(self.cfg)) for p, who in zip(recordings, persons)]
         with ProcessPoolExecutor(max_workers=workers) as pool:
             for first in range(0, len(jobs), FILES_PER_WRITE):
-                sequences, ids = [], []
+                pieces, ids = [], []
                 group = jobs[first : first + FILES_PER_WRITE]
-                for job, result in zip(group, pool.map(extract_sequences, group)):
-                    sequences += result["sequences"]
+                for job, result in zip(group, pool.map(extract_pieces, group)):
+                    pieces += result["pieces"]
                     ids += [row[0] for row in result["rows"]]
                     rows += result["rows"]
                     for key in ("samples", "kept", "flat", "boundaries"):
@@ -331,7 +336,7 @@ class BidsSingLEMBuilder(DatasetBuilder):
                     dump_blob(
                         blob_dir,
                         "audio",
-                        [(values.reshape(-1, 1), rate) for values in sequences],
+                        [(values.reshape(-1, 1), rate) for values in pieces],
                         ids,
                         num_workers=workers,
                         target_format="wav",
@@ -339,7 +344,7 @@ class BidsSingLEMBuilder(DatasetBuilder):
                         target_bit_depth=16,
                     )
         logger.info(
-            "%s: %d recordings, %d sequences, %.1f of %.1f channel-hours kept "
+            "%s: %d recordings, %d pieces, %.1f of %.1f channel-hours kept "
             "(%.1f%%); without signal %.1f channel-hours; %d boundaries marked",
             self.cfg["corpus"],
             len(recordings),
@@ -353,12 +358,12 @@ class BidsSingLEMBuilder(DatasetBuilder):
 
         rows.sort()
         table = {name: [row[i] for row in rows] for i, name in enumerate(COLUMNS)}
-        part = blob_dir / "sequences.parquet.part"
+        part = blob_dir / "pieces.parquet.part"
         pq.write_table(pa.table(table), part)
-        part.replace(blob_dir / "sequences.parquet")
+        part.replace(blob_dir / "pieces.parquet")
 
         held_out = pick_valid_persons(persons)
-        valid = [row for row in rows if row[1] in held_out][::VALID_SEQUENCE_EVERY]
+        valid = [row for row in rows if row[1] in held_out][::VALID_PIECE_EVERY]
         entries = {
             "train": [row for row in rows if row[1] not in held_out],
             "valid": valid,
@@ -371,15 +376,17 @@ class BidsSingLEMBuilder(DatasetBuilder):
                 for row in split_rows:
                     fh.write(f"{row[0]}\t{row[1]}\t{row[5]}\n")
             part.replace(manifest)
-            logger.info("%s: wrote %d sequences", manifest, len(split_rows))
+            logger.info("%s: wrote %d pieces", manifest, len(split_rows))
 
 
 class BidsSingLEMDataset(OmniIODataset):
     """Token sequences written by :class:`BidsSingLEMBuilder`.
 
     Each item is ``{"eeg": float32 (time,)}``: one sequence of one channel at
-    128 Hz, in microvolts times 1e-2. ``get_item_lengths()`` returns numbers
-    of tokens, from which ``SameLengthBatchSampler`` makes batches.
+    128 Hz, in microvolts times 1e-2. In ``train`` its start is drawn anew
+    each time the item is read; in ``valid`` it is fixed.
+    ``get_item_lengths()`` returns numbers of tokens, from which
+    ``SameLengthBatchSampler`` makes batches.
 
     Class attributes set by a recipe: ``cfg`` and ``recipe_root``, as for the
     builder.
@@ -388,7 +395,7 @@ class BidsSingLEMDataset(OmniIODataset):
         split: ``train`` or ``valid``.
 
     Raises:
-        ValueError: If ``split`` is unknown or lists no sequence.
+        ValueError: If ``split`` is unknown or lists no piece.
         FileNotFoundError: If the split was not built.
     """
 
@@ -406,7 +413,7 @@ class BidsSingLEMDataset(OmniIODataset):
                 f"{root / manifest} not found. Run the `create_dataset` stage first."
             )
         if (root / manifest).stat().st_size == 0:
-            raise ValueError(f"{root / manifest} lists no sequence")
+            raise ValueError(f"{root / manifest} lists no piece")
         query = f"""
             SELECT m.id, m.n_tokens AS length, a.path AS eeg_path,
                    a.start_byte AS eeg_start,
@@ -420,8 +427,11 @@ class BidsSingLEMDataset(OmniIODataset):
         """
         super().__init__(query=query, fields={"eeg": "audio"}, dump_root=root)
         self.fields = (Field("eeg", "audio", channels=None),)
+        self.random = split == "train"
 
     def __getitem__(self, idx: int) -> dict[str, Any]:
         """Return one sequence as a flat float32 array."""
         item = super().__getitem__(idx)
-        return {"eeg": np.asarray(item["eeg"], dtype=np.float32).reshape(-1)}
+        piece = np.asarray(item["eeg"], dtype=np.float32).reshape(-1)
+        n_tokens = int(self.get_item_lengths()[idx])
+        return {"eeg": draw_sequence(piece, n_tokens, self.random)}

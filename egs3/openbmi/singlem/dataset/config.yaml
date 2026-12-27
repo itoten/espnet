@@ -28,20 +28,20 @@ builder:
   notch_quality: 30.0
   sample_rate: 128
   # Samples whose absolute value exceeds this many microvolts are removed;
-  # they split a channel into clean segments, and no window crosses them.
+  # they split a channel into clean segments, and no sequence crosses them.
   reject_uv: 100.0
   # Microvolts are multiplied by this factor (the paper's 1e4 on volts).
   scale: 0.01
 
-  # Sequences of consecutive tokens (Sec. III-E of the paper: each sequence
-  # lies within one clean segment, and lengths may vary between batches but
-  # not within one). Tokens of `token_len` samples start every `token_hop`
-  # samples. Each clean segment is cut, from its start, into sequences of
-  # `max_tokens` tokens ((16 - 1) * 96 + 128 = 1568 samples, 12.25 s, the
-  # model's `max_seq_len`); the rest of the segment becomes one shorter
-  # sequence if it holds at least `min_tokens` tokens. Two tokens is the
-  # shortest sequence in which half can be masked and half kept. The paper
-  # gives neither the shortest length nor how sequences are drawn.
+  # Sequences of consecutive tokens are drawn at random within one clean
+  # segment (Sec. III-E of the paper); their length varies between batches but
+  # not within one. Tokens of `token_len` samples start every `token_hop`
+  # samples. Sequences hold `max_tokens` tokens ((16 - 1) * 96 + 128 = 1568
+  # samples, 12.25 s, the model's `max_seq_len`), or as many as fit in a
+  # shorter segment, but at least `min_tokens`: the shortest sequence in which
+  # half can be masked and half kept. The paper gives neither how lengths are
+  # chosen nor the shortest. Segments are stored in pieces, see
+  # `cut_clean_pieces` in `espnet3/systems/singlem/src/preprocess.py`.
   max_tokens: 16
   min_tokens: 2
   token_len: 128
@@ -49,7 +49,7 @@ builder:
 
   # Subjects: the validation subjects of the classification recipe form the
   # `valid` split; all the others, its test subject included, are for
-  # pretraining. Of the validation sequences only every `valid_every`-th is
+  # pretraining. Of the validation pieces only every `valid_every`-th is
   # kept, so validation stays short.
   valid_every: 20
 
@@ -66,7 +66,7 @@ builder:
     valid: manifest/singlem/valid.tsv
 
 dataset:
-  # One row per sequence of `$split`, with its number of tokens as
+  # One row per piece of `$split`, with the tokens of its sequences as
   # `length` (read by the batch sampler). Paths are relative to the output
   # directory.
   default_query: |

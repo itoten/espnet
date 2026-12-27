@@ -11,6 +11,7 @@ from egs3.openbmi.eegcls.dataset.source import resolve_data_root
 from egs3.openbmi.singlem.dataset.builder import load_config
 from espnet3.components.data.omniio_dataset import OmniIODataset
 from espnet3.contract import Field
+from espnet3.systems.singlem.src.preprocess import draw_sequence
 
 _RECIPE_ROOT = Path(__file__).resolve().parents[1]
 
@@ -19,7 +20,9 @@ class OpenBMISingLEMDataset(OmniIODataset):
     """OpenBMI token sequences as ``{"eeg"}`` samples.
 
     ``eeg`` is one sequence of one channel, shape ``(time,)``, float32, at
-    128 Hz in microvolts times 1e-2 (see ``dataset/config.yaml``). Sequences
+    128 Hz in microvolts times 1e-2 (see ``dataset/config.yaml``). In
+    ``train`` its start within the stored piece is drawn anew each time the
+    item is read; in ``valid`` it is fixed. Sequences
     hold 2 to 16 tokens; ``get_item_lengths()`` returns each one's number of
     tokens, from which ``SameLengthBatchSampler`` makes batches of one
     length.
@@ -83,8 +86,13 @@ class OpenBMISingLEMDataset(OmniIODataset):
             dump_root=self.data_dir,
         )
         self.fields = (Field("eeg", "audio", channels=None),)
+        self.random = self.split == "train"
 
     def __getitem__(self, idx: int) -> dict[str, Any]:
         """Return one sequence as a flat float32 array."""
         item = super().__getitem__(idx)
-        return {"eeg": np.asarray(item["eeg"], dtype=np.float32).reshape(-1)}
+        piece = np.asarray(item["eeg"], dtype=np.float32).reshape(-1)
+        n_tokens = int(self.get_item_lengths()[idx])
+        return {
+            "eeg": draw_sequence(piece, n_tokens, self.random, self.config["builder"])
+        }

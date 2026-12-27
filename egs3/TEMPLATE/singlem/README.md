@@ -15,7 +15,7 @@ masked or not.
 
 | stage | what it does |
 |---|---|
-| `create_dataset` | The recipe's `DatasetBuilder` writes single-channel token sequences (an omniio blob and one manifest per split). |
+| `create_dataset` | The recipe's `DatasetBuilder` writes single-channel pieces of clean signal (an omniio blob and one manifest per split). |
 | `train` | Fits `SingLEMPretrainModel`. |
 
 Sequences hold 2 to 16 tokens. As in the paper (Sec. III-E), the length
@@ -51,9 +51,14 @@ are choices:
 | Huber threshold | 1.0 (the PyTorch default) |
 | 13-50 Hz filter | zero-phase FFT mask over each token (1 Hz bins at 128 Hz) |
 | reduction of the band error of a token | sum over its samples (the squared norm) |
-| sequence lengths | each clean segment cut into 16-token sequences from its start, the rest kept if it has at least 2 tokens (the paper says only that lengths vary between batches) |
+| sequence lengths | 16 tokens, or as many as fit in a shorter clean segment, at least 2 (the paper says only that lengths vary between batches) |
+| reduction of the Huber loss of a token | mean over its samples |
 | learning-rate schedule | cosine over epochs, no warm-up |
 | gradient clipping | 1.0 |
+
+Sequences are drawn at random within a clean segment, as in the paper: the
+blob holds pieces of segments (`cut_clean_pieces` in `src/preprocess.py`), and
+the training dataset draws a start in a piece each time it reads it.
 
 ## Data a recipe provides
 

@@ -1,8 +1,8 @@
-"""Cut every OpenBMI recording into single-channel token sequences for SingLEM.
+"""Cut every OpenBMI recording into single-channel pieces for SingLEM.
 
 The files are those of the OpenBMI classification recipe and are kept and
 downloaded by its :class:`OpenBMISourceBuilder`; this module only adds the
-``build`` of the pretraining sequences (see ``dataset/config.yaml``).
+``build`` of the pretraining pieces (see ``dataset/config.yaml``).
 """
 
 from __future__ import annotations
@@ -11,9 +11,8 @@ import hashlib
 import logging
 from concurrent.futures import ProcessPoolExecutor
 from importlib import resources
-from math import gcd
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 
 import numpy as np
 
@@ -26,6 +25,7 @@ from egs3.openbmi.eegcls.dataset.source import (
     resolve_data_root,
 )
 from espnet3.components.data.omniio_dataset import dump_blob, is_blob_dumped
+from espnet3.systems.singlem.src.preprocess import cut_clean_pieces, preprocess_signal
 from espnet3.utils.config_utils import load_config_with_defaults
 
 logger = logging.getLogger(__name__)
@@ -43,114 +43,10 @@ def load_config() -> dict:
 _CFG = load_config()["builder"]
 
 
-def max_sequence_samples(cfg: dict) -> int:
-    """Return the samples of the longest sequence: ``(max - 1) * hop + len``."""
-    return sequence_samples(int(cfg["max_tokens"]), cfg)
-
-
-def sequence_samples(n_tokens: int, cfg: dict) -> int:
-    """Return the samples spanned by ``n_tokens`` consecutive tokens."""
-    return (int(n_tokens) - 1) * int(cfg["token_hop"]) + int(cfg["token_len"])
-
-
-def preprocess_signal(signal: np.ndarray, rate: int, cfg: dict) -> np.ndarray:
-    """Filter, notch and resample a recording, then scale it.
-
-    Args:
-        signal: Recording of shape ``(time, channels)`` in microvolts.
-        rate: Its sampling rate, in Hz.
-        cfg: The ``builder`` section of ``config.yaml``.
-
-    Returns:
-        np.ndarray: ``(time', channels)`` at ``cfg["sample_rate"]``, in
-        microvolts, as float64. Scaling is left to
-        :func:`cut_clean_sequences`, which rejects in microvolts first.
-    """
-    from mne.filter import filter_data
-    from scipy.signal import filtfilt, iirnotch, resample_poly
-
-    # Zero-phase FIR band-pass, as in the paper; MNE's default transition
-    # bands and filter length. MNE takes (channels, time) in float64.
-    low, high = (float(edge) for edge in cfg["bandpass_hz"])
-    signal = filter_data(
-        np.ascontiguousarray(signal.T, dtype=np.float64),
-        float(rate),
-        low,
-        high,
-        method="fir",
-        phase="zero",
-        fir_design="firwin",
-        verbose="error",
-    ).T
-
-    line = float(cfg["line_freq_hz"])
-    if line < rate / 2:
-        b, a = iirnotch(line, float(cfg["notch_quality"]), fs=rate)
-        signal = filtfilt(b, a, signal, axis=0)
-
-    target = int(cfg["sample_rate"])
-    if target != rate:
-        common = gcd(target, int(rate))
-        signal = resample_poly(signal, target // common, int(rate) // common, axis=0)
-    return signal
-
-
-def cut_clean_sequences(
-    channel: np.ndarray, reject_uv: float, cfg: dict
-) -> Iterator[tuple[int, int, np.ndarray]]:
-    """Yield token sequences from the clean segments of one channel.
-
-    A sample whose absolute value exceeds ``reject_uv`` is removed and splits
-    the channel; no sequence crosses it. Each clean segment holds
-    ``(n - token_len) // token_hop + 1`` tokens; they are taken from its
-    start in groups of ``max_tokens``, and the rest forms one shorter
-    sequence if it holds at least ``min_tokens`` tokens. Consecutive
-    sequences of a segment overlap by ``token_len - token_hop`` samples, as
-    consecutive tokens do, so only the last ``< token_hop`` samples of a
-    segment and the segments shorter than ``min_tokens`` tokens are lost.
-
-    Args:
-        channel: One channel, ``(time,)``, in microvolts.
-        reject_uv: Rejection threshold in microvolts.
-        cfg: The ``builder`` section of ``config.yaml``.
-
-    Yields:
-        tuple: ``(start, n_tokens, samples)`` with ``start`` the first sample
-        of the sequence in ``channel``.
-
-    Examples:
-        >>> cfg = {"token_len": 4, "token_hop": 3, "max_tokens": 3, "min_tokens": 2}
-        >>> x = np.zeros(30); x[20] = 500.0
-        >>> [(s, n) for s, n, _ in cut_clean_sequences(x, 100.0, cfg)]
-        [(0, 3), (9, 3), (21, 2)]
-    """
-    token_len, hop = int(cfg["token_len"]), int(cfg["token_hop"])
-    max_tokens, min_tokens = int(cfg["max_tokens"]), int(cfg["min_tokens"])
-    clean = np.abs(channel) <= reject_uv
-    # Starts and ends of the runs of clean samples.
-    edges = np.diff(np.concatenate(([0], clean.astype(np.int8), [0])))
-    starts = np.flatnonzero(edges == 1)
-    ends = np.flatnonzero(edges == -1)
-    for seg_start, seg_end in zip(starts, ends):
-        length = seg_end - seg_start
-        if length < token_len:
-            continue
-        total = (length - token_len) // hop + 1
-        first = 0
-        while first < total:
-            n_tokens = min(max_tokens, total - first)
-            if n_tokens < min_tokens:
-                break
-            start = int(seg_start + first * hop)
-            span = sequence_samples(n_tokens, cfg)
-            yield start, int(n_tokens), channel[start : start + span]
-            first += n_tokens
-
-
-def make_sequence_id(
+def make_piece_id(
     subject: int, session: int, task: str, phase: str, part: str, ch: int, start: int
 ) -> str:
-    """Return the id of a sequence, e.g. ``s07_sess2_MI_test_x_ch05_0012544``."""
+    """Return the id of a piece, e.g. ``s07_sess2_MI_test_x_ch05_0012544``."""
     return f"s{subject:02d}_sess{session}_{task}_{phase}_{part}_ch{ch:02d}_{start:07d}"
 
 
@@ -161,17 +57,17 @@ def parse_relpath(relpath: str) -> tuple[int, int, str]:
     return int(subject_part[4:]), int(session_part[4:]), task
 
 
-def read_file_sequences(args: tuple[str, dict]) -> dict[str, Any]:
-    """Read one task file and return its sequences, rows and statistics.
+def read_file_pieces(args: tuple[str, dict]) -> dict[str, Any]:
+    """Read one task file and return its pieces, rows and statistics.
 
     Args:
         args: ``(path, cfg)``; a tuple so that a process pool can map it.
 
     Returns:
-        dict: ``sequences`` (list of float32 arrays, scaled), ``rows`` (one
-        dict per sequence), ``channels`` (names), and counters ``samples``
-        (128 Hz samples read, all channels), ``kept`` (samples in sequences,
-        each counted once although consecutive sequences overlap),
+        dict: ``pieces`` (list of float32 arrays, scaled), ``rows`` (one
+        dict per piece), ``channels`` (names), and counters ``samples``
+        (128 Hz samples read, all channels), ``kept`` (samples in pieces,
+        each counted once although consecutive pieces overlap),
         ``median_abs_uv`` (median absolute value of the raw recordings) and
         ``skipped_parts`` (resting periods that repeat one already read).
     """
@@ -179,12 +75,10 @@ def read_file_sequences(args: tuple[str, dict]) -> dict[str, Any]:
 
     path, cfg = args
     subject, session, task = parse_relpath(path)
-    hop = int(cfg["token_hop"])
-    reject_uv = float(cfg["reject_uv"])
     scale = np.float32(cfg["scale"])
     parts = list(cfg["parts"])
 
-    sequences, rows, seen = [], [], set()
+    pieces, rows, seen = [], [], set()
     channels = None
     samples = kept = skipped = 0
     medians = []
@@ -211,16 +105,15 @@ def read_file_sequences(args: tuple[str, dict]) -> dict[str, Any]:
                 continue
             seen.add(digest)
             medians.append(float(np.median(np.abs(raw))))
-            signal = preprocess_signal(raw, rate, cfg)
+            signal = preprocess_signal(raw.T, rate, cfg["line_freq_hz"], cfg)
             samples += signal.size
-            for ch in range(signal.shape[1]):
-                for start, n_tokens, values in cut_clean_sequences(
-                    signal[:, ch], reject_uv, cfg
-                ):
-                    sequences.append(values.astype(np.float32) * scale)
+            for ch in range(len(signal)):
+                covered = 0
+                for start, n_tokens, values in cut_clean_pieces(signal[ch], cfg):
+                    pieces.append(values.astype(np.float32) * scale)
                     rows.append(
                         {
-                            "id": make_sequence_id(
+                            "id": make_piece_id(
                                 subject, session, task, phase, part, ch, start
                             ),
                             "subject": subject,
@@ -233,11 +126,11 @@ def read_file_sequences(args: tuple[str, dict]) -> dict[str, Any]:
                             "n_tokens": n_tokens,
                         }
                     )
-                    # Each sample once: the overlap with the next sequence
-                    # of the segment is counted there.
-                    kept += n_tokens * hop
+                    # Pieces of a segment overlap: count each sample once.
+                    kept += start + len(values) - max(start, covered)
+                    covered = start + len(values)
     return {
-        "sequences": sequences,
+        "pieces": pieces,
         "rows": rows,
         "channels": channels,
         "samples": samples,
@@ -248,12 +141,12 @@ def read_file_sequences(args: tuple[str, dict]) -> dict[str, Any]:
 
 
 class OpenBMISingLEMBuilder(OpenBMISourceBuilder):
-    """Prepare OpenBMI as single-channel token sequences for SingLEM pretraining.
+    """Prepare OpenBMI as single-channel token pieces for SingLEM pretraining.
 
     ``prepare_source`` and ``is_source_prepared`` come from the
     classification recipe and cover every task file. ``build`` writes one
-    omniio blob of sequences, a table of where each sequence comes from
-    (``sequences.parquet``), and one manifest per split.
+    omniio blob of pieces, a table of where each piece comes from
+    (``pieces.parquet``), and one manifest per split.
 
     Examples:
         >>> OpenBMISingLEMBuilder().is_built(recipe_dir="/nonexistent")
@@ -278,7 +171,7 @@ class OpenBMISingLEMBuilder(OpenBMISourceBuilder):
         manifests = self.cfg["manifest_paths"]
         return (
             is_blob_dumped(blob_dir)
-            and (blob_dir / "sequences.parquet").is_file()
+            and (blob_dir / "pieces.parquet").is_file()
             and all((data_root / manifests[split]).is_file() for split in manifests)
         )
 
@@ -290,7 +183,7 @@ class OpenBMISingLEMBuilder(OpenBMISourceBuilder):
         subjects: list[int] | None = None,
         **_kwargs,
     ) -> None:
-        """Preprocess every recording and write the sequences.
+        """Preprocess every recording and write the pieces.
 
         Args:
             recipe_dir: Recipe directory.
@@ -322,37 +215,37 @@ class OpenBMISingLEMBuilder(OpenBMISourceBuilder):
 
         workers = int(cfg["build_workers"] if num_workers is None else num_workers)
         jobs = [(str(archives_root / p), cfg) for p in relpaths]
-        sequences, rows = [], []
+        pieces, rows = [], []
         channels = None
         samples = kept = skipped = 0
         with ProcessPoolExecutor(max_workers=max(1, workers)) as pool:
             for done, (relpath, result) in enumerate(
-                zip(relpaths, pool.map(read_file_sequences, jobs)), start=1
+                zip(relpaths, pool.map(read_file_pieces, jobs)), start=1
             ):
                 if channels is None:
                     channels = result["channels"]
                 elif result["channels"] != channels:
                     raise ValueError(f"{relpath} has other channels")
-                sequences.extend(result["sequences"])
+                pieces.extend(result["pieces"])
                 rows.extend(result["rows"])
                 samples += result["samples"]
                 kept += result["kept"]
                 skipped += result["skipped_parts"]
                 logger.info(
-                    "%d/%d %s: %d sequences, median |raw| %.2f uV, %d repeated "
+                    "%d/%d %s: %d pieces, median |raw| %.2f uV, %d repeated "
                     "part(s) skipped",
                     done,
                     len(jobs),
                     relpath,
-                    len(result["sequences"]),
+                    len(result["pieces"]),
                     result["median_abs_uv"],
                     result["skipped_parts"],
                 )
         rate = int(cfg["sample_rate"])
         logger.info(
-            "%d sequences (%.1f channel-hours) from %.1f channel-hours at %d Hz: "
+            "%d pieces (%.1f channel-hours) from %.1f channel-hours at %d Hz: "
             "%.1f%% kept; %d repeated part(s) skipped",
-            len(sequences),
+            len(pieces),
             kept / rate / 3600,
             samples / rate / 3600,
             rate,
@@ -367,16 +260,16 @@ class OpenBMISingLEMBuilder(OpenBMISourceBuilder):
             blob_dir,
             "audio",
             # (time, channels) with one channel, as the classification recipe stores.
-            [(values.reshape(-1, 1), rate) for values in sequences],
+            [(values.reshape(-1, 1), rate) for values in pieces],
             [row["id"] for row in rows],
             num_workers=max(1, workers),
             target_format="wav",
             target_bit_depth=int(cfg["bit_depth"]),
         )
         table = {name: [row[name] for row in rows] for name in rows[0]}
-        part = blob_dir / "sequences.parquet.part"
+        part = blob_dir / "pieces.parquet.part"
         pq.write_table(pa.table(table), part)
-        part.replace(blob_dir / "sequences.parquet")
+        part.replace(blob_dir / "pieces.parquet")
 
         valid_every = int(cfg["valid_every"])
         entries = {"train": [], "valid": []}
@@ -397,5 +290,5 @@ class OpenBMISingLEMBuilder(OpenBMISourceBuilder):
                     fh.write(f"{row['id']}\t{row['subject']}\t{row['n_tokens']}\n")
             tmp.replace(manifest)
             logger.info(
-                "%s: wrote %d sequences to %s", split, len(entries[split]), manifest
+                "%s: wrote %d pieces to %s", split, len(entries[split]), manifest
             )

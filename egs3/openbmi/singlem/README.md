@@ -21,7 +21,7 @@ under its `ARCHIVES/` as GigaDB publishes them. See that recipe's README for
 the download, the provenance sheet (also in `provenance/` here) and the
 licence: the DataCite record of the DOI gives the data as CC0 1.0.
 
-### Windows (`build`)
+### Pieces (`build`)
 
 From each `EEG_<TASK>_{train,test}` struct the builder reads the continuous
 recording `x` and the resting periods `pre_rest` and `post_rest` (a resting
@@ -32,23 +32,26 @@ period repeated in the same file is read once). Each signal is
 2. notch-filtered at 60 Hz, the mains frequency where OpenBMI was recorded,
 3. resampled from 1000 Hz to 128 Hz,
 4. split, channel by channel, at every sample above 100 microvolts, and
-5. cut, inside each clean segment, into sequences of consecutive tokens
-   (128 samples every 96 samples): from the start of the segment, groups of
-   16 tokens (1568 samples, 12.25 s), then one shorter sequence of the rest
-   if it holds at least 2 tokens; then multiplied by 1e-2.
+5. stored, segment by segment, in pieces from which sequences of consecutive
+   tokens (128 samples every 96 samples) are drawn: 16 tokens (1568 samples,
+   12.25 s), or as many as fit in a shorter segment, at least 2; then
+   multiplied by 1e-2.
 
-The sequences go into one omniio blob,
-`omniio/eeg/openbmi/singlem/`, with `sequences.parquet` recording the
-subject, session, task, phase, part, channel, start and number of tokens of
-each sequence; the manifests carry the number of tokens, which batches are
-grouped by. The output
+As in the paper, sequences are sampled at random within a clean segment: the
+dataset draws the start anew each time it reads a piece (in `valid` it is
+fixed).
+
+The pieces go into one omniio blob, `omniio/eeg/openbmi/singlem/`, with
+`pieces.parquet` recording the subject, session, task, phase, part, channel
+and start of each; the manifests carry the number of tokens, which batches
+are grouped by. The output
 directory is `$OPENBMI_OUTPUT`, else `data/`.
 
 ### Split
 
 The nine validation subjects of the classification recipe
 (`valid_subjects` in its `dataset/config.yaml`) form `valid`, of which every
-20th sequence is kept; the other 45 subjects form `train`.
+20th piece is kept; the other 45 subjects form `train`.
 
 ## Training
 
@@ -60,7 +63,7 @@ python run.py --stages train --training_config conf/training.yaml
 ```
 
 `create_dataset` reads the files in 16 processes (`build_workers` in
-`dataset/config.yaml`) and holds every sequence in memory before writing the
+`dataset/config.yaml`) and holds every piece in memory before writing the
 blob. Run it once, before `train`, so that the processes of a multi-GPU run do
 not repeat it.
 

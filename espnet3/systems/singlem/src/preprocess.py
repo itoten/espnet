@@ -3,7 +3,9 @@
 The steps are those of Sukhbaatar et al., arXiv 2509.17920v3, Sec. III-A:
 zero-phase FIR band-pass, power-line notch, resampling to 128 Hz, removal of
 high-amplitude samples (which split a channel into clean segments) and
-scaling. Each clean segment is then cut into sequences of consecutive tokens.
+scaling. Sequences of consecutive tokens are then drawn at random within a clean
+segment (Sec. III-E): segments are stored in pieces, and the dataset draws a
+start in a piece each time it is read.
 
 The paper gives the band (0.5-50 Hz) but not the FIR design, the notch's
 frequency and width, or the shortest sequence; those are settings here. The
@@ -19,7 +21,8 @@ import numpy as np
 
 __all__ = [
     "DEFAULT_SETTINGS",
-    "cut_clean_sequences",
+    "cut_clean_pieces",
+    "draw_sequence",
     "preprocess_signal",
     "sequence_samples",
 ]
@@ -105,31 +108,37 @@ def preprocess_signal(
     return signal
 
 
-def cut_clean_sequences(
+def cut_clean_pieces(
     channel: np.ndarray, settings: Mapping[str, Any] = DEFAULT_SETTINGS
 ) -> Iterator[tuple[int, int, np.ndarray]]:
-    """Yield token sequences from the clean segments of one channel.
+    """Yield the pieces of one channel that sequences are drawn from.
 
-    A sample above ``reject_uv`` is removed and splits the channel; no
-    sequence crosses it. The tokens of each clean segment are taken from its
-    start in groups of ``max_tokens``; the rest forms one shorter sequence if
-    it holds at least ``min_tokens``. Consecutive sequences overlap by
-    ``token_len - token_hop`` samples, as consecutive tokens do.
+    A sample above ``reject_uv`` is removed and splits the channel into clean
+    segments. The paper (Sec. III-E) samples sequences at random within a
+    segment. To let one stored item serve one random draw, the possible
+    sequence starts of a segment are divided into consecutive ranges, one per
+    ``max_tokens`` tokens of the segment, and each range is stored with the
+    samples a sequence starting anywhere in it needs. Every position of the
+    segment can thus be drawn, and long segments are drawn from in proportion
+    to their length. :func:`draw_sequence` makes the draw.
+
+    A segment shorter than ``max_tokens`` tokens is one piece, whose
+    sequences hold as many tokens as fit; below ``min_tokens`` it is dropped.
 
     Args:
         channel: One channel, ``(time,)``, in microvolts.
         settings: Values as in :data:`DEFAULT_SETTINGS`.
 
     Yields:
-        tuple: ``(start, n_tokens, samples)``, ``start`` being the first
-        sample of the sequence in ``channel``.
+        tuple: ``(start, n_tokens, samples)``: the first sample of the piece
+        in ``channel``, the tokens of a sequence drawn from it, and the piece.
 
     Examples:
         >>> cfg = {"token_len": 4, "token_hop": 3, "max_tokens": 3,
         ...        "min_tokens": 2, "reject_uv": 100.0}
         >>> x = np.zeros(30); x[20] = 500.0
-        >>> [(s, n) for s, n, _ in cut_clean_sequences(x, cfg)]
-        [(0, 3), (9, 3), (21, 2)]
+        >>> [(s, n, len(v)) for s, n, v in cut_clean_pieces(x, cfg)]
+        [(0, 3, 14), (5, 3, 15), (21, 2, 9)]
     """
     token_len, hop = int(settings["token_len"]), int(settings["token_hop"])
     max_tokens, min_tokens = int(settings["max_tokens"]), int(settings["min_tokens"])
@@ -138,14 +147,42 @@ def cut_clean_sequences(
     for seg_start, seg_end in zip(
         np.flatnonzero(edges == 1), np.flatnonzero(edges == -1)
     ):
-        length = seg_end - seg_start
-        if length < token_len:
+        length = int(seg_end - seg_start)
+        total = (length - token_len) // hop + 1 if length >= token_len else 0
+        if total < min_tokens:
             continue
-        total = (length - token_len) // hop + 1
-        for first in range(0, total, max_tokens):
-            n_tokens = int(min(max_tokens, total - first))
-            if n_tokens < min_tokens:
-                break
-            start = int(seg_start + first * hop)
-            span = sequence_samples(n_tokens, settings)
-            yield start, n_tokens, channel[start : start + span]
+        n_tokens = min(max_tokens, total)
+        span = sequence_samples(n_tokens, settings)
+        n_starts = length - span + 1
+        n_pieces = max(1, round(total / max_tokens))
+        bounds = [n_starts * k // n_pieces for k in range(n_pieces + 1)]
+        for first, last in zip(bounds[:-1], bounds[1:]):
+            start = int(seg_start) + first
+            yield start, n_tokens, channel[start : start + last - first - 1 + span]
+
+
+def draw_sequence(
+    piece: np.ndarray,
+    n_tokens: int,
+    random: bool,
+    settings: Mapping[str, Any] = DEFAULT_SETTINGS,
+) -> np.ndarray:
+    """Return a sequence of ``n_tokens`` tokens from a stored piece.
+
+    Args:
+        piece: One item of :func:`cut_clean_pieces`, ``(time,)``.
+        n_tokens: Tokens of the sequence.
+        random: Draw the start uniformly, from torch's generator, which each
+            dataloader worker seeds differently; else take the first one.
+        settings: Values as in :data:`DEFAULT_SETTINGS`.
+
+    Examples:
+        >>> draw_sequence(np.zeros(2000), 16, random=True).shape
+        (1568,)
+    """
+    import torch
+
+    span = sequence_samples(n_tokens, settings)
+    n_starts = len(piece) - span + 1
+    start = int(torch.randint(n_starts, ())) if random else 0
+    return piece[start : start + span]

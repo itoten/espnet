@@ -73,6 +73,9 @@ class SingLEMPretrainModel(nn.Module):
         unmasked_weight: Weight of the Huber loss over the unmasked tokens.
         band_weight: Weight of the 13-50 Hz loss.
         huber_delta: Threshold of the Huber loss.
+        huber_reduction: How the Huber loss of one token is reduced over its
+            samples: ``"mean"`` or ``"sum"``. The paper does not say; with
+            ``"mean"`` next to a summed band error, the band term dominates.
         band_hz: Lower and upper edge of the band compared by ``L_band``, in
             Hz, both kept.
         band_reduction: How the squared error of one token is reduced:
@@ -104,6 +107,7 @@ class SingLEMPretrainModel(nn.Module):
         unmasked_weight: float = 1.0,
         band_weight: float = 1.0,
         huber_delta: float = 1.0,
+        huber_reduction: str = "mean",
         band_hz: Tuple[float, float] = (13.0, 50.0),
         band_reduction: str = "sum",
         sample_rate: int = 128,
@@ -121,6 +125,10 @@ class SingLEMPretrainModel(nn.Module):
             raise ValueError(
                 f"band_reduction must be 'sum' or 'mean', got {band_reduction!r}"
             )
+        if huber_reduction not in ("sum", "mean"):
+            raise ValueError(
+                f"huber_reduction must be 'sum' or 'mean', got {huber_reduction!r}"
+            )
         low, high = (float(edge) for edge in band_hz)
         if not 0.0 <= low < high <= sample_rate / 2:
             raise ValueError(f"band_hz must lie in [0, {sample_rate / 2}]: {band_hz}")
@@ -131,6 +139,7 @@ class SingLEMPretrainModel(nn.Module):
             "band": float(band_weight),
         }
         self.huber_delta = float(huber_delta)
+        self.huber_reduction = huber_reduction
         self.band_reduction = band_reduction
 
         self.network = EDModel(self.config)
@@ -206,10 +215,13 @@ class SingLEMPretrainModel(nn.Module):
         masked = torch.zeros(batch, length, dtype=torch.bool, device=tokens.device)
         masked.scatter_(1, mask_idx, True)
 
-        # Huber per token: averaged over its samples.
         per_token = F.huber_loss(
             recons, tokens, reduction="none", delta=self.huber_delta
-        ).mean(dim=-1)
+        )
+        if self.huber_reduction == "sum":
+            per_token = per_token.sum(dim=-1)
+        else:
+            per_token = per_token.mean(dim=-1)
         zero = per_token.new_zeros(())
         loss_masked = per_token[masked].mean() if masked.any() else zero
         loss_unmasked = per_token[~masked].mean() if (~masked).any() else zero
