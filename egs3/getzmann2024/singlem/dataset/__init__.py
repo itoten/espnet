@@ -13,7 +13,7 @@ _RECIPE_ROOT = Path(__file__).resolve().parents[1]
 
 
 class DatasetBuilder(BidsSingLEMBuilder):
-    """Builder of the Resting-state EEG before and after cognitive activity sequences."""
+    """Builder of the ds005385 resting-state EEG sequences."""
 
     cfg = _CFG
     recipe_root = _RECIPE_ROOT
