@@ -1,0 +1,28 @@
+# ANPHY-Sleep (https://osf.io/r26fh/) for SingLEM pretraining.
+# The preprocessing is shared by every recipe:
+# `espnet3/systems/singlem/src/preprocess.py` and `bids.py`.
+builder:
+  corpus: wei2024
+  source_url: https://osf.io/r26fh/
+  # Directory holding `extracted/`, the published zip files unpacked.
+  source_subdir: extracted
+  source_env_var: WEI2024
+  # Directory the sequences are written to; `<recipe>/data` when not set.
+  output_env_var: WEI2024_OUTPUT
+  file_glob: "EPCTL*/**/*.edf"
+  # Mains frequency in Canada.
+  line_freq_hz: 60.0
+  # The files hold the polysomnography too: chin and leg EMG, ECG, EOG.
+  exclude_channels:
+    - ChEMG1
+    - ChEMG2
+    - RLEG-
+    - RLEG+
+    - LLEG-
+    - LLEG+
+    - ECG1
+    - ECG2
+    - EOG1
+    - EOG2
+  # Recordings are preprocessed in this many processes.
+  build_workers: 12

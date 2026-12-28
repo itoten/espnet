@@ -9,7 +9,8 @@ pytest.importorskip("mne")
 pytest.importorskip("omniio")
 pytest.importorskip("duckdb")
 
-from espnet3.systems.singlem.src.bids import (  # noqa: E402, I001
+from espnet3.systems.singlem.src import bids  # noqa: E402, I001
+from espnet3.systems.singlem.src.bids import (  # noqa: E402
     BidsSingLEMBuilder,
     BidsSingLEMDataset,
     extract_pieces,
@@ -103,14 +104,14 @@ def test_find_flat_runs_at_the_edges():
     assert find_flat_runs(np.arange(5), 2) == []
 
 
-def test_extract_takes_only_eeg_and_skips_flat_and_loud_parts(tmp_path):
+def test_extract_takes_only_eeg_and_skips_flat_and_loud_parts(tmp_path, monkeypatch):
     signal = noise(3, 60)
     signal[0, 20 * RATE : 40 * RATE] = 7.0  # device off
     signal[2] = 0.0  # never connected
     names = ["Cz", "EOG", "Pz"]
     write_brainvision(tmp_path / "sub-01_task-a", signal, names, ["EEG", "EOG", "EEG"])
     path = str(tmp_path / "sub-01_task-a_eeg.vhdr")
-    result = extract_pieces((path, "sub-01", CFG))
+    result = extract_pieces((path, "sub-01_task-a", "sub-01", CFG))
     assert {row[3] for row in result["rows"]} == {"Cz"}
     for values, row in zip(result["pieces"], result["rows"]):
         assert values.dtype == np.float32 and np.abs(values).max() <= 1.0
@@ -119,15 +120,93 @@ def test_extract_takes_only_eeg_and_skips_flat_and_loud_parts(tmp_path):
         assert end <= 20 * 128 or start >= 40 * 128
     assert result["flat"] == pytest.approx((20 + 60) * 128, abs=3)
 
+    # A long recording is preprocessed a few channels at a time.
+    monkeypatch.setattr(bids, "VALUES_AT_ONCE", 1)
+    again = extract_pieces((path, "sub-01_task-a", "sub-01", CFG))
+    assert again["rows"] == result["rows"]
+    assert again["samples"] == result["samples"] and again["kept"] == result["kept"]
+    for one, other in zip(again["pieces"], result["pieces"]):
+        np.testing.assert_allclose(one, other, atol=1e-6)
+
+
+def test_no_piece_crosses_a_break(tmp_path, monkeypatch):
+    signal = noise(1, 60)
+    signal[0, 30 * RATE :] += 5000.0  # the offset changes at the break
+    write_brainvision(tmp_path / "sub-01_task-a", signal, ["Cz"])
+    path = tmp_path / "sub-01_task-a_eeg.vhdr"
+    import mne
+
+    raw = bids.read_recording(path)
+    raw.set_annotations(mne.Annotations([0.0, 30.0], 0.0, ["boundary", "boundary"]))
+    assert bids.find_boundaries(raw) == [30 * RATE]
+    monkeypatch.setattr(bids, "read_recording", lambda _: raw)
+    result = extract_pieces((str(path), "sub-01_task-a", "sub-01", CFG))
+    assert result["boundaries"] == 1
+    spans = [
+        (row[4], row[4] + len(values))
+        for row, values in zip(result["rows"], result["pieces"])
+    ]
+    assert all(end <= 30 * 128 or start > 30 * 128 for start, end in spans)
+    # Filtered separately, the jump costs nothing on either side of it.
+    assert result["kept"] > 0.99 * result["samples"]
+
+
+def test_the_filling_of_the_last_second_does_not_leak(tmp_path):
+    signal = noise(1, 30)
+    signal[0, -200:] = -12000.0
+    write_brainvision(tmp_path / "sub-01_task-a", signal, ["Cz"])
+    path = str(tmp_path / "sub-01_task-a_eeg.vhdr")
+    result = extract_pieces((path, "sub-01_task-a", "sub-01", CFG))
+    last = result["rows"][-1][4] + len(result["pieces"][-1])
+    assert last == pytest.approx((30 - 200 / RATE) * 128, abs=2)
+    loud = max(np.abs(values).max() for values in result["pieces"])
+    assert loud < 0.5
+
 
 def test_channel_groups_pick_the_one_a_recording_holds(tmp_path):
     write_brainvision(tmp_path / "sub-01_task-a", noise(3, 20), ["P1", "P2", "EMG"])
     path = str(tmp_path / "sub-01_task-a_eeg.vhdr")
     cfg = {**CFG, "channel_groups": [["H1", "H2"], ["P1", "P2", "P3"]]}
-    rows = extract_pieces((path, "sub-01", cfg))["rows"]
+    rows = extract_pieces((path, "sub-01_task-a", "sub-01", cfg))["rows"]
     assert {row[3] for row in rows} == {"P1", "P2"}
     with pytest.raises(ValueError, match="0 channel groups"):
-        extract_pieces((path, "sub-01", {**cfg, "channel_groups": [["H1"]]}))
+        cfg = {**cfg, "channel_groups": [["H1"]]}
+        extract_pieces((path, "sub-01_task-a", "sub-01", cfg))
+
+
+def test_dataset_that_does_not_follow_bids_names(tmp_path, monkeypatch):
+    # sub-1/ses-1/Rest.vhdr: no `_eeg`, no channels.tsv, no participants.tsv.
+    root = tmp_path / "extracted"
+    for i in range(12):
+        folder = root / f"sub-{i:02d}/ses-1"
+        write_brainvision(folder / "x", noise(3, 20, i), ["Cz", "ECG", "Pz"])
+        (folder / "x_channels.tsv").unlink()
+        (folder / "x_eeg.vhdr").rename(folder / "Rest.vhdr")
+
+    class Builder(BidsSingLEMBuilder):
+        cfg = {
+            **{k: v for k, v in CFG.items() if k != "openneuro_id"},
+            "source_url": "https://example.org/toy",
+            "source_subdir": "extracted",
+            "file_glob": "sub-*/ses-*/*.vhdr",
+            "exclude_channels": ["ecg"],
+        }
+        recipe_root = tmp_path / "recipe"
+
+    monkeypatch.delenv("TOY_OUTPUT", raising=False)
+    monkeypatch.setenv("TOY", str(tmp_path))
+    builder = Builder()
+    with pytest.raises(FileNotFoundError, match="example.org/toy"):
+        builder.prepare_source()
+    assert builder.is_source_prepared()
+    builder.build()
+    manifest = tmp_path / "recipe/data/manifest/singlem"
+    train = [line.split("\t") for line in (manifest / "train.tsv").open()]
+    assert {row[0].split("_")[3] for row in train} == {"Cz", "Pz"}
+    assert {row[0].rsplit("_", 2)[0] for row in train} >= {"sub-00_ses-1_Rest"}
+    valid = [line.split("\t") for line in (manifest / "valid.tsv").open()]
+    assert {row[1] for row in valid} == {"sub-10"}
+    assert len({row[1] for row in train}) == 11
 
 
 def test_build_splits_by_person_and_the_dataset_reads_it(tmp_path, monkeypatch):
@@ -177,10 +256,11 @@ def test_build_splits_by_person_and_the_dataset_reads_it(tmp_path, monkeypatch):
     item = train[0]["eeg"]
     assert item.dtype == np.float32
     assert item.shape == (sequence_samples(int(lengths[0]), DEFAULT_SETTINGS),)
+    path = str(builder.list_recordings()[0])
     first = sorted(
         zip(
             *[
-                extract_pieces((str(builder.list_recordings()[0]), "", CFG))[k]
+                extract_pieces((path, "sub-00_task-a", "", CFG))[k]
                 for k in ("rows", "pieces")
             ]
         ),

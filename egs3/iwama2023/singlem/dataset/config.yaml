@@ -1,0 +1,19 @@
+# BMI-HDEEG dataset 1 (OpenNeuro ds004444) for SingLEM pretraining.
+# The preprocessing is shared by every recipe:
+# `espnet3/systems/singlem/src/preprocess.py` and `bids.py`.
+builder:
+  corpus: iwama2023
+  openneuro_id: ds004444
+  # Directory holding `ARCHIVES/`, the dataset as published.
+  source_env_var: IWAMA2023
+  # Directory the sequences are written to; `<recipe>/data` when not set.
+  output_env_var: IWAMA2023_OUTPUT
+  file_glob: "sub-*/ses-*/eeg/*_eeg.edf"
+  # Mains frequency in eastern Japan.
+  line_freq_hz: 50.0
+  # `Cz` is the reference, zero throughout; `Status` holds the events.
+  exclude_channels:
+    - Cz
+    - Status
+  # Recordings are preprocessed in this many processes.
+  build_workers: 16

@@ -1,0 +1,15 @@
+# Digit span task with EEG (OpenNeuro ds003838) for SingLEM pretraining.
+# The preprocessing is shared by every recipe:
+# `espnet3/systems/singlem/src/preprocess.py` and `bids.py`.
+builder:
+  corpus: pavlov2022
+  openneuro_id: ds003838
+  # Directory holding `ARCHIVES/`, the dataset as published.
+  source_env_var: PAVLOV2022
+  # Directory the sequences are written to; `<recipe>/data` when not set.
+  output_env_var: PAVLOV2022_OUTPUT
+  file_glob: "sub-*/eeg/*_eeg.set"
+  # Mains frequency in Russia.
+  line_freq_hz: 50.0
+  # Recordings are preprocessed in this many processes.
+  build_workers: 16

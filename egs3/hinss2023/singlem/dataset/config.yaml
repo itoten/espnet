@@ -1,0 +1,19 @@
+# COG-BCI database (https://zenodo.org/records/7413650) for SingLEM pretraining.
+# The preprocessing is shared by every recipe:
+# `espnet3/systems/singlem/src/preprocess.py` and `bids.py`.
+builder:
+  corpus: hinss2023
+  source_url: https://zenodo.org/records/7413650
+  # Directory holding `extracted/`, the published zip files unpacked.
+  source_subdir: extracted
+  source_env_var: HINSS2023
+  # Directory the sequences are written to; `<recipe>/data` when not set.
+  output_env_var: HINSS2023_OUTPUT
+  file_glob: "sub-*/**/*.set"
+  # Mains frequency in France.
+  line_freq_hz: 50.0
+  # The zip files hold no `channels.tsv`; one electrode records the ECG.
+  exclude_channels:
+    - ECG
+  # Recordings are preprocessed in this many processes.
+  build_workers: 16

@@ -78,9 +78,15 @@ with [MNE-Python](https://mne.tools). A recipe adds a `config.yaml` and two
 subclasses; see `egs3/eegmmidb/singlem`. The band-pass is MNE's default
 zero-phase FIR design; the paper says zero-phase FIR and gives only the band.
 
-One step is not in the paper: a stretch of at least 1 second in which a
-channel's value does not change at all is cut out like a high-amplitude sample.
-It carries no signal (the device was off, or the file was padded), and the
-amplitude threshold does not catch it.
+Two steps are not in the paper. Both come before the filters:
+
+- a stretch of at least 1 second in which a channel's value does not change
+  at all is cut out, and so is a shorter one at either end of a recording. It
+  carries no signal (the device was off, or the file was padded: EDF files
+  fill up their last second with a constant);
+- a recording is split where its file marks a break (EEGLAB's `boundary`).
+
+What lies on either side is filtered separately, so that a jump between the two
+does not spread, and no piece runs from one into the other.
 
 `egs3/multidataset_eeg_01/singlem` trains on several datasets together.

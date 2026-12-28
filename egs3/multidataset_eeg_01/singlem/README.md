@@ -1,7 +1,7 @@
 # Pooled EEG datasets: singlem recipe
 
-Pretrains SingLEM on five datasets of its paper together. The recipe holds no
-data code: `conf/training.yaml` lists the `dataset` packages of the five
+Pretrains SingLEM on nine datasets of its paper together. The recipe holds no
+data code: `conf/training.yaml` lists the `dataset` packages of the nine
 recipes, and `DataOrganizer` joins them.
 
 | recipe | content | people | EEG channels |
@@ -11,6 +11,10 @@ recipes, and `DataOrganizer` joins them.
 | `egs3/wang2022/singlem` | rest and cognitive states | 60 | 61 |
 | `egs3/eegmmidb/singlem` | motor execution and imagery | 109 | 64 |
 | `egs3/boas/singlem` | sleep | 100 | 2 and 6 |
+| `egs3/wei2024/singlem` | sleep | 29 | 83 |
+| `egs3/pavlov2022/singlem` | rest, digit span | 65 | 63 |
+| `egs3/iwama2023/singlem` | motor-imagery BCI | 30 | 128 |
+| `egs3/hinss2023/singlem` | rest, vigilance, workload | 29 | 62 and 63 |
 
 Every piece counts once an epoch, whatever its dataset; the paper does not say how
 its datasets were mixed.

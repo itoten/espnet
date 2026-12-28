@@ -8,7 +8,17 @@ import pytest
 from espnet3.utils.config_utils import load_config_with_defaults
 
 RECIPE = Path(__file__).parents[3] / "egs3/multidataset_eeg_01/singlem"
-BIDS_RECIPES = ("getzmann2024", "wang2022", "eegmmidb", "boas")
+BIDS_RECIPES = (
+    "getzmann2024",
+    "wang2022",
+    "eegmmidb",
+    "boas",
+    "wei2024",
+    "pavlov2022",
+    "iwama2023",
+    "hinss2023",
+)
+SIXTY_HZ = ("eegmmidb", "wei2024")
 
 
 def test_pools_the_same_packages_for_both_splits():
@@ -34,7 +44,8 @@ def test_dataset_package(name, monkeypatch):
     assert cfg["corpus"] == name
     assert module.Dataset.cfg is cfg
     assert module.DatasetBuilder.recipe_root.parts[-2:] == (name, "singlem")
-    assert cfg["line_freq_hz"] == (60.0 if name == "eegmmidb" else 50.0)
+    assert cfg["line_freq_hz"] == (60.0 if name in SIXTY_HZ else 50.0)
     monkeypatch.delenv(cfg["source_env_var"], raising=False)
-    with pytest.raises(FileNotFoundError, match=cfg["openneuro_id"]):
+    source = cfg.get("openneuro_id") or cfg["source_url"]
+    with pytest.raises(FileNotFoundError, match=source):
         module.DatasetBuilder().prepare_source()

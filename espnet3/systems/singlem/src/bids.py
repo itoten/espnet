@@ -7,15 +7,22 @@ shared. The published tree is read in place and never written to.
 ``config.yaml`` holds:
 
 - ``corpus``: name used for the outputs.
-- ``openneuro_id``: accession, named when the data is missing.
+- ``openneuro_id``: accession, named when the data is missing; or
+  ``source_url``, for a dataset published elsewhere.
+- ``source_subdir``: directory of the corpus directory the recordings are in,
+  where it is not ``ARCHIVES`` (a dataset published as zip files).
 - ``source_env_var`` / ``output_env_var``: variables giving the corpus
   directory (the one holding ``ARCHIVES/``) and the output directory.
-- ``file_glob``: the recordings, relative to ``ARCHIVES/``.
+- ``file_glob``: the recordings, relative to that directory. A name that does
+  not end in ``_eeg``, as BIDS has it, is replaced by its path joined with
+  ``_``; what precedes the first ``_`` is the participant.
 - ``line_freq_hz``: mains frequency where the data was recorded.
 - ``channel_groups``: lists of EEG channel names, for a dataset whose
   ``channels.tsv`` types other signals as EEG; a recording's channels are
   those of the one group it holds. Without it the
   channels typed ``EEG`` in each recording's ``channels.tsv`` are taken.
+- ``exclude_channels``: names to leave out; every other channel of the signal
+  file is taken and ``channels.tsv``, which may not exist, is not read.
 - ``person_column``: column of ``participants.tsv`` naming the person, for a
   dataset where one person has several participant ids; else empty.
 """
@@ -25,10 +32,11 @@ from __future__ import annotations
 import csv
 import logging
 import os
+import re
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Iterator, Mapping, Sequence
 
 import numpy as np
 
@@ -45,6 +53,7 @@ from espnet3.systems.singlem.src.preprocess import (
     draw_sequence,
     preprocess_signal,
     scale_piece,
+    sequence_samples,
 )
 
 __all__ = ["BidsSingLEMBuilder", "BidsSingLEMDataset"]
@@ -59,6 +68,9 @@ VALID_PIECE_EVERY = 20
 # A recording whose value does not change at all for this long carries no
 # signal (device off, padding); the amplitude threshold does not catch it.
 FLAT_SECONDS = 1.0
+# Values (channels x samples) of a recording preprocessed at once, 2 GB as
+# float64: a night of high-density EEG does not fit in memory as a whole.
+VALUES_AT_ONCE = 250_000_000
 # Recordings whose pieces are held in memory before they are written.
 FILES_PER_WRITE = 200
 COLUMNS = ("id", "person", "recording", "channel", "start", "n_tokens")
@@ -126,56 +138,165 @@ def read_recording(path: Path):
     return readers[path.suffix](path, preload=False, verbose="ERROR")
 
 
-def extract_pieces(args: tuple[str, str, Mapping[str, Any]]) -> dict[str, Any]:
+def name_recording(path: Path, root: Path) -> str:
+    """Return the name of a recording, which starts with its participant.
+
+    Examples:
+        >>> root = Path("/d")
+        >>> name_recording(root / "sub-1/eeg/sub-1_task-rest_eeg.set", root)
+        'sub-1_task-rest'
+        >>> name_recording(root / "sub-1/ses-1/eeg/Rest.set", root)
+        'sub-1_ses-1_eeg_Rest'
+        >>> name_recording(root / "S01/S01 - fixed.edf", root)
+        'S01_S01-fixed'
+    """
+    if path.stem.endswith("_eeg"):
+        return path.stem[: -len("_eeg")]
+    name = "_".join(path.relative_to(root).with_suffix("").parts)
+    return re.sub(r"[^\w.-]+", "-", name)
+
+
+def pick_channels(raw, table_path: Path, cfg: Mapping[str, Any]) -> list[int]:
+    """Return the indices of the EEG channels of a recording, as ``cfg`` says.
+
+    Args:
+        raw: Result of :func:`read_recording`.
+        table_path: Its ``channels.tsv``, read only if ``cfg`` names no channel.
+        cfg: The recipe's ``builder`` section.
+
+    Raises:
+        ValueError: If the recording does not hold exactly one of the
+            ``channel_groups``, or lacks a channel to take.
+    """
+    if cfg.get("exclude_channels"):
+        left_out = {name.lower() for name in cfg["exclude_channels"]}
+        return [i for i, c in enumerate(raw.ch_names) if c.lower() not in left_out]
+    if not cfg.get("channel_groups"):
+        return select_channels(raw.ch_names, read_table(table_path), [])
+    present = {name.lower() for name in raw.ch_names}
+    held = [
+        group
+        for group in cfg["channel_groups"]
+        if any(name.lower() in present for name in group)
+    ]
+    if len(held) != 1:
+        raise ValueError(f"{table_path}: holds {len(held)} channel groups, not one")
+    # A recording may lack some electrodes of its group.
+    wanted = [name for name in held[0] if name.lower() in present]
+    return select_channels(raw.ch_names, [], wanted)
+
+
+def find_boundaries(raw) -> list[int]:
+    """Return the samples at which the file marks a break in the recording."""
+    rate = float(raw.info["sfreq"])
+    found = {
+        int(round(onset * rate))
+        for onset, text in zip(raw.annotations.onset, raw.annotations.description)
+        if "boundary" in str(text).lower()
+    }
+    return sorted(sample for sample in found if 0 < sample < raw.n_times)
+
+
+def find_stretches(
+    channel: np.ndarray, breaks: Sequence[int], min_flat: int
+) -> list[tuple[int, int]]:
+    """Return the ``(start, end)`` of the parts of a channel to filter apart.
+
+    A part ends at a break and where the value stops changing: for
+    ``min_flat`` samples, or for any number at either end of the recording.
+    EDF files fill up their last second with a constant, often the lowest
+    value of the scale, and a filter would spread the jump to it over seconds.
+
+    Examples:
+        >>> find_stretches(np.array([1, 2, 3, 3, 3, 3, 4, 5, -9, -9]), [], 4)
+        [(0, 2), (6, 8)]
+        >>> find_stretches(np.arange(6), [2], 4)
+        [(0, 2), (2, 6)]
+    """
+    size = len(channel)
+    cuts = [
+        (start, end)
+        for start, end in find_flat_runs(channel, 2)
+        if end - start >= min_flat or start == 0 or end == size
+    ]
+    cuts = sorted(cuts + [(at, at) for at in breaks])
+    starts = [0] + [end for _, end in cuts]
+    ends = [start for start, _ in cuts] + [size]
+    return [(s, e) for s, e in zip(starts, ends) if e > s]
+
+
+def iterate_channels(
+    raw, picks: Sequence[int], line_freq_hz: float, settings: Mapping[str, Any]
+) -> Iterator[tuple[str, np.ndarray, np.ndarray]]:
+    """Yield the preprocessed channels of a recording.
+
+    The parts of a channel (see :func:`find_stretches`) are filtered
+    separately, so a jump between them does not spread, and no clean segment
+    runs from one into the next.
+
+    Yields:
+        tuple: ``(name, signal, out)``: the channel as recorded, in
+        microvolts, and the channel at 128 Hz, infinite where it is to be cut
+        because it carries no signal or because of a break.
+    """
+    rate, target = float(raw.info["sfreq"]), int(settings["sample_rate"])
+    shortest = sequence_samples(settings["min_tokens"], settings) * rate / target
+    size = int(np.ceil(raw.n_times * target / rate))
+    breaks = find_boundaries(raw)
+    per_step = max(1, VALUES_AT_ONCE // max(raw.n_times, 1))
+    for step in range(0, len(picks), per_step):
+        part = list(picks[step : step + per_step])
+        signal = raw.get_data(picks=part) * 1e6  # volts to microvolts
+        out = np.full((len(part), size), np.inf)
+        # Channels cut at the same places are filtered together.
+        groups: dict[tuple, list[int]] = {}
+        for ch, values in enumerate(signal):
+            parts = find_stretches(values, breaks, int(FLAT_SECONDS * rate))
+            groups.setdefault(tuple(parts), []).append(ch)
+        for parts, members in groups.items():
+            for start, end in parts:
+                if end - start < shortest:
+                    continue
+                values = preprocess_signal(
+                    signal[members, start:end], rate, line_freq_hz, settings
+                )
+                first = int(np.ceil(start * target / rate))
+                values = values[:, : size - first]
+                out[members, first : first + values.shape[1]] = values
+                if start:
+                    out[members, first] = np.inf
+        for ch, index in enumerate(part):
+            yield raw.ch_names[index], signal[ch], out[ch]
+
+
+def extract_pieces(args: tuple[str, str, str, Mapping[str, Any]]) -> dict[str, Any]:
     """Read one recording and return the pieces sequences are drawn from.
 
     Args:
-        args: ``(path, person, cfg)``; a tuple so that a process pool can map
-            it. ``cfg`` is the recipe's ``builder`` section.
+        args: ``(path, name, person, cfg)``; a tuple so that a process pool
+            can map it. ``name`` is that of :func:`name_recording`, ``cfg``
+            the recipe's ``builder`` section.
 
     Returns:
         dict: ``pieces`` (float32 arrays, scaled), ``rows`` (tuples in the
         order of :data:`COLUMNS`), and counters ``samples`` and ``kept``
         (128 Hz samples, all channels; ``kept`` counts each once),
-        ``flat`` (samples without signal), ``boundaries`` (discontinuities
-        the file marks) and ``median_abs_uv``.
+        ``flat`` (samples cut because they carry no signal or by a break),
+        ``boundaries`` (breaks the file marks) and ``median_abs_uv``.
     """
-    path, person, cfg = Path(args[0]), args[1], args[2]
+    path, stem, person, cfg = Path(args[0]), args[1], args[2], args[3]
     settings = DEFAULT_SETTINGS
     raw = read_recording(path)
-    stem = path.name[: -len("_eeg" + path.suffix)]
-    table = read_table(path.with_name(stem + "_channels.tsv"))
-    wanted: Sequence[str] = []
-    if cfg.get("channel_groups"):
-        present = {name.lower() for name in raw.ch_names}
-        held = [
-            group
-            for group in cfg["channel_groups"]
-            if any(name.lower() in present for name in group)
-        ]
-        if len(held) != 1:
-            raise ValueError(f"{path}: holds {len(held)} channel groups, not one")
-        # A recording may lack some electrodes of its group.
-        wanted = [name for name in held[0] if name.lower() in present]
-    picks = select_channels(raw.ch_names, table, wanted)
-    names = [raw.ch_names[i] for i in picks]
-    signal = raw.get_data(picks=picks) * 1e6  # volts to microvolts
-    rate = float(raw.info["sfreq"])
-    boundaries = sum("boundary" in str(d).lower() for d in raw.annotations.description)
-
-    out = preprocess_signal(signal, rate, float(cfg["line_freq_hz"]), settings)
-    target = int(settings["sample_rate"])
-    pieces, rows = [], []
-    kept = flat = 0
-    for ch, name in enumerate(names):
-        for start, end in find_flat_runs(signal[ch], int(FLAT_SECONDS * rate)):
-            first = int(start * target / rate)
-            last = min(int(np.ceil(end * target / rate)), out.shape[1])
-            # Above any threshold: cut out like a high-amplitude sample.
-            out[ch, first:last] = np.inf
-            flat += last - first
+    picks = pick_channels(raw, path.with_name(stem + "_channels.tsv"), cfg)
+    pieces, rows, medians = [], [], []
+    samples = kept = flat = 0
+    channels = iterate_channels(raw, picks, float(cfg["line_freq_hz"]), settings)
+    for name, signal, out in channels:
+        medians.append(np.median(np.abs(signal - np.median(signal))))
+        samples += len(out)
+        flat += int(np.isinf(out).sum())
         covered = 0
-        for start, n_tokens, values in cut_clean_pieces(out[ch], settings):
+        for start, n_tokens, values in cut_clean_pieces(out, settings):
             pieces.append(scale_piece(values, settings))
             uid = f"{stem}_{name}_{start:08d}"
             rows.append((uid, person, stem, name, start, n_tokens))
@@ -185,13 +306,11 @@ def extract_pieces(args: tuple[str, str, Mapping[str, Any]]) -> dict[str, Any]:
     return {
         "pieces": pieces,
         "rows": rows,
-        "samples": int(out.size),
+        "samples": samples,
         "kept": kept,
         "flat": flat,
-        "boundaries": boundaries,
-        "median_abs_uv": float(
-            np.median(np.abs(signal - np.median(signal, axis=1, keepdims=True)))
-        ),
+        "boundaries": len(find_boundaries(raw)),
+        "median_abs_uv": float(np.median(medians)),
     }
 
 
@@ -237,7 +356,8 @@ class BidsSingLEMBuilder(DatasetBuilder):
 
     def _find_archives(self) -> Path | None:
         value = os.environ.get(self.cfg["source_env_var"])
-        return Path(value).expanduser() / "ARCHIVES" if value else None
+        subdir = self.cfg.get("source_subdir") or "ARCHIVES"
+        return Path(value).expanduser() / subdir if value else None
 
     def list_recordings(self) -> list[Path]:
         """Return the recordings, sorted by path."""
@@ -249,7 +369,10 @@ class BidsSingLEMBuilder(DatasetBuilder):
         archives = self._find_archives()
         return (
             archives is not None
-            and (archives / "participants.tsv").is_file()
+            and (
+                not self.cfg.get("person_column")
+                or (archives / "participants.tsv").is_file()
+            )
             and next(archives.glob(self.cfg["file_glob"]), None) is not None
         )
 
@@ -259,6 +382,13 @@ class BidsSingLEMBuilder(DatasetBuilder):
         Raises:
             FileNotFoundError: Always.
         """
+        if self.cfg.get("source_url"):
+            raise FileNotFoundError(
+                f"No recording of {self.cfg['corpus']} under "
+                f"${self.cfg['source_env_var']}. Download it from "
+                f"{self.cfg['source_url']}; the recipe's README says where to "
+                "put it."
+            )
         uid = self.cfg["openneuro_id"]
         raise FileNotFoundError(
             f"No {uid} recording under ${self.cfg['source_env_var']}/ARCHIVES. "
@@ -284,7 +414,8 @@ class BidsSingLEMBuilder(DatasetBuilder):
         if column:
             table = read_table(self._find_archives() / "participants.tsv")
             persons = {r["participant_id"]: f"{column}-{r[column]}" for r in table}
-        subjects = [path.name.split("_")[0] for path in recordings]
+        root = self._find_archives()
+        subjects = [name_recording(path, root).split("_")[0] for path in recordings]
         return [persons[s] if column else s for s in subjects]
 
     def build(self, num_workers: int | None = None, **_kwargs) -> None:
@@ -315,7 +446,11 @@ class BidsSingLEMBuilder(DatasetBuilder):
 
         rows: list[tuple] = []
         total: Counter = Counter()
-        jobs = [(str(p), who, dict(self.cfg)) for p, who in zip(recordings, persons)]
+        archives = self._find_archives()
+        jobs = [
+            (str(path), name_recording(path, archives), person, dict(self.cfg))
+            for path, person in zip(recordings, persons)
+        ]
         with ProcessPoolExecutor(max_workers=workers) as pool:
             for first in range(0, len(jobs), FILES_PER_WRITE):
                 pieces, ids = [], []
@@ -328,7 +463,7 @@ class BidsSingLEMBuilder(DatasetBuilder):
                         total[key] += result[key]
                     logger.info(
                         "%s: median |x| %.2f uV, %.1f%% kept",
-                        Path(job[0]).name,
+                        job[1],
                         result["median_abs_uv"],
                         100.0 * result["kept"] / max(result["samples"], 1),
                     )
