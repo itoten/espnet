@@ -163,6 +163,17 @@ def test_the_filling_of_the_last_second_does_not_leak(tmp_path):
     assert loud < 0.5
 
 
+def test_trim_end_seconds_counts_from_the_filling(tmp_path):
+    signal = noise(1, 30)
+    signal[0, -200:] = -12000.0
+    write_brainvision(tmp_path / "sub-01_task-a", signal, ["Cz"])
+    path = str(tmp_path / "sub-01_task-a_eeg.vhdr")
+    cfg = {**CFG, "trim_end_seconds": 5.0}
+    result = extract_pieces((path, "sub-01_task-a", "sub-01", cfg))
+    last = result["rows"][-1][4] + len(result["pieces"][-1])
+    assert last == pytest.approx((25 - 200 / RATE) * 128, abs=2)
+
+
 def test_channel_groups_pick_the_one_a_recording_holds(tmp_path):
     write_brainvision(tmp_path / "sub-01_task-a", noise(3, 20), ["P1", "P2", "EMG"])
     path = str(tmp_path / "sub-01_task-a_eeg.vhdr")

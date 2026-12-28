@@ -25,6 +25,10 @@ person is held out as `valid`, of which every 20th piece is kept.
 
 `Cz` is the reference and zero throughout, so it is left out.
 
+The EDF files fill up their last second with a constant, and the signal already
+moves towards it, by thousands of microvolts, seconds before. The last 5 seconds
+of the signal of every recording are left out (`trim_end_seconds`).
+
 ## Training
 
 ```bash

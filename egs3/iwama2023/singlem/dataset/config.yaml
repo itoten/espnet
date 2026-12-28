@@ -15,5 +15,8 @@ builder:
   exclude_channels:
     - Cz
     - Status
+  # The EDF files fill up their last second with a constant, and the signal
+  # already moves towards it, by thousands of microvolts, seconds before.
+  trim_end_seconds: 5.0
   # Recordings are preprocessed in this many processes.
   build_workers: 16

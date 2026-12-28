@@ -23,6 +23,8 @@ shared. The published tree is read in place and never written to.
   channels typed ``EEG`` in each recording's ``channels.tsv`` are taken.
 - ``exclude_channels``: names to leave out; every other channel of the signal
   file is taken and ``channels.tsv``, which may not exist, is not read.
+- ``trim_end_seconds``: left out at the end of the signal of every recording,
+  for a dataset whose files end in an artefact; 0 when not given.
 - ``person_column``: column of ``participants.tsv`` naming the person, for a
   dataset where one person has several participant ids; else empty.
 """
@@ -198,7 +200,7 @@ def find_boundaries(raw) -> list[int]:
 
 
 def find_stretches(
-    channel: np.ndarray, breaks: Sequence[int], min_flat: int
+    channel: np.ndarray, breaks: Sequence[int], min_flat: int, trim_end: int = 0
 ) -> list[tuple[int, int]]:
     """Return the ``(start, end)`` of the parts of a channel to filter apart.
 
@@ -206,12 +208,15 @@ def find_stretches(
     ``min_flat`` samples, or for any number at either end of the recording.
     EDF files fill up their last second with a constant, often the lowest
     value of the scale, and a filter would spread the jump to it over seconds.
+    ``trim_end`` more samples are left out before the end of the last part.
 
     Examples:
         >>> find_stretches(np.array([1, 2, 3, 3, 3, 3, 4, 5, -9, -9]), [], 4)
         [(0, 2), (6, 8)]
         >>> find_stretches(np.arange(6), [2], 4)
         [(0, 2), (2, 6)]
+        >>> find_stretches(np.array([1, 2, 3, 4, 5, -9, -9]), [], 4, trim_end=2)
+        [(0, 3)]
     """
     size = len(channel)
     cuts = [
@@ -222,11 +227,17 @@ def find_stretches(
     cuts = sorted(cuts + [(at, at) for at in breaks])
     starts = [0] + [end for _, end in cuts]
     ends = [start for start, _ in cuts] + [size]
-    return [(s, e) for s, e in zip(starts, ends) if e > s]
+    parts = [(s, e) for s, e in zip(starts, ends) if e > s]
+    last = parts[-1][1] - trim_end if parts else 0
+    return [(s, min(e, last)) for s, e in parts if last > s]
 
 
 def iterate_channels(
-    raw, picks: Sequence[int], line_freq_hz: float, settings: Mapping[str, Any]
+    raw,
+    picks: Sequence[int],
+    line_freq_hz: float,
+    settings: Mapping[str, Any],
+    trim_end_seconds: float = 0.0,
 ) -> Iterator[tuple[str, np.ndarray, np.ndarray]]:
     """Yield the preprocessed channels of a recording.
 
@@ -251,7 +262,9 @@ def iterate_channels(
         # Channels cut at the same places are filtered together.
         groups: dict[tuple, list[int]] = {}
         for ch, values in enumerate(signal):
-            parts = find_stretches(values, breaks, int(FLAT_SECONDS * rate))
+            parts = find_stretches(
+                values, breaks, int(FLAT_SECONDS * rate), int(trim_end_seconds * rate)
+            )
             groups.setdefault(tuple(parts), []).append(ch)
         for parts, members in groups.items():
             for start, end in parts:
@@ -290,7 +303,13 @@ def extract_pieces(args: tuple[str, str, str, Mapping[str, Any]]) -> dict[str, A
     picks = pick_channels(raw, path.with_name(stem + "_channels.tsv"), cfg)
     pieces, rows, medians = [], [], []
     samples = kept = flat = 0
-    channels = iterate_channels(raw, picks, float(cfg["line_freq_hz"]), settings)
+    channels = iterate_channels(
+        raw,
+        picks,
+        float(cfg["line_freq_hz"]),
+        settings,
+        float(cfg.get("trim_end_seconds") or 0),
+    )
     for name, signal, out in channels:
         medians.append(np.median(np.abs(signal - np.median(signal))))
         samples += len(out)
