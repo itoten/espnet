@@ -14,6 +14,6 @@ builder:
   line_freq_hz: 50.0
   # The zip files hold no `channels.tsv`; one electrode records the ECG.
   exclude_channels:
-    - ECG
+    - ECG1
   # Recordings are preprocessed in this many processes.
   build_workers: 16

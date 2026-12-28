@@ -22,7 +22,7 @@ writes the pieces of clean signal to `$HINSS2023_OUTPUT`, else `data/`. Every 20
 person is held out as `valid`, of which every 20th piece is kept.
 
 The files are not named as BIDS has it and there is no `channels.tsv`. The
-channel `ECG` is left out by name. `Cz` was not recorded for the first nine
+channel `ECG1` is left out by name. `Cz` was not recorded for the first nine
 people.
 
 ## Training

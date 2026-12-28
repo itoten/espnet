@@ -168,10 +168,13 @@ def pick_channels(raw, table_path: Path, cfg: Mapping[str, Any]) -> list[int]:
 
     Raises:
         ValueError: If the recording does not hold exactly one of the
-            ``channel_groups``, or lacks a channel to take.
+            ``channel_groups``, or lacks a channel to take or to leave out.
     """
     if cfg.get("exclude_channels"):
         left_out = {name.lower() for name in cfg["exclude_channels"]}
+        missing = left_out - {name.lower() for name in raw.ch_names}
+        if missing:
+            raise ValueError(f"{table_path}: no channel {sorted(missing)} to leave out")
         return [i for i, c in enumerate(raw.ch_names) if c.lower() not in left_out]
     if not cfg.get("channel_groups"):
         return select_channels(raw.ch_names, read_table(table_path), [])

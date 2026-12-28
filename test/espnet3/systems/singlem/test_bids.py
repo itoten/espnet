@@ -174,6 +174,14 @@ def test_trim_end_seconds_counts_from_the_filling(tmp_path):
     assert last == pytest.approx((25 - 200 / RATE) * 128, abs=2)
 
 
+def test_a_channel_to_leave_out_must_exist(tmp_path):
+    write_brainvision(tmp_path / "sub-01_task-a", noise(2, 5), ["Cz", "ECG1"])
+    path = str(tmp_path / "sub-01_task-a_eeg.vhdr")
+    cfg = {**CFG, "exclude_channels": ["ECG"]}
+    with pytest.raises(ValueError, match="ecg"):
+        extract_pieces((path, "sub-01_task-a", "sub-01", cfg))
+
+
 def test_channel_groups_pick_the_one_a_recording_holds(tmp_path):
     write_brainvision(tmp_path / "sub-01_task-a", noise(3, 20), ["P1", "P2", "EMG"])
     path = str(tmp_path / "sub-01_task-a_eeg.vhdr")
